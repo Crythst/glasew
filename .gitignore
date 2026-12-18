@@ -1,0 +1,15 @@
+/target
+**/build/
+**/.gradle/
+*.class
+*.jar
+!examples/**/libs/*.jar
+
+# Release artifacts (uploaded to GitHub Releases, not committed)
+/dist/
+
+# AUR local build artifacts
+packaging/aur/**/src/
+packaging/aur/**/pkg/
+packaging/aur/**/*.pkg.tar*
+packaging/aur/**/*.pkg.tar.zst

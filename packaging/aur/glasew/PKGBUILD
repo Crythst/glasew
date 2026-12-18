@@ -1,0 +1,39 @@
+# Maintainer: mikaple <1991315247@qq.com>
+pkgname=glasew
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Lightweight Gradle-compatible JVM and Minecraft/Fabric Loom build tool written in Rust"
+arch=('x86_64' 'aarch64')
+url="https://github.com/Crythst/glasew"
+license=('MIT')
+depends=('glibc')
+makedepends=('rust')
+optdepends=('jdk-openjdk: compile and run Java and Minecraft/Fabric Loom projects (JDK 25/27 recommended)')
+conflicts=('glasew-git')
+source=("${pkgname}-${pkgver}.tar.gz::${url}/releases/download/v${pkgver}/${pkgname}-${pkgver}.tar.gz")
+sha256sums=('d09b60320f7270b0151d5f4f6f172e97f851f83d5462d28b9cb495e620e8e251')
+
+build() {
+  cd "${pkgname}-${pkgver}"
+  export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+  # makepkg appends -flto=auto to CFLAGS; ring's pregenerated asm objects do
+  # not survive LTO when linked by rust-lld, so let cargo/cc use clean flags.
+  unset CFLAGS CXXFLAGS LDFLAGS
+  cargo build --release --locked
+}
+
+check() {
+  cd "${pkgname}-${pkgver}"
+  export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+  unset CFLAGS CXXFLAGS LDFLAGS
+  # Unit tests only; the integration tests need a JDK and are exercised in CI.
+  cargo test --release --locked --bin glasew
+}
+
+package() {
+  cd "${pkgname}-${pkgver}"
+  install -Dm755 target/release/glasew "${pkgdir}/usr/bin/glasew"
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 README.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+  cp -r examples "${pkgdir}/usr/share/doc/${pkgname}/examples"
+}

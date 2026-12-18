@@ -1,0 +1,18 @@
+pkgbase = glasew-git
+	pkgdesc = Lightweight Gradle-compatible JVM and Minecraft/Fabric Loom build tool written in Rust (git)
+	pkgver = 0.1.0
+	pkgrel = 1
+	url = https://github.com/Crythst/glasew
+	arch = x86_64
+	arch = aarch64
+	license = MIT
+	makedepends = rust
+	makedepends = git
+	depends = glibc
+	optdepends = jdk-openjdk: compile and run Java and Minecraft/Fabric Loom projects (JDK 25/27 recommended)
+	provides = glasew
+	conflicts = glasew
+	source = glasew::git+https://github.com/Crythst/glasew.git
+	sha256sums = SKIP
+
+pkgname = glasew-git
