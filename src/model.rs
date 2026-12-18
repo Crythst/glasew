@@ -213,6 +213,9 @@ pub struct JavaOptions {
 pub struct CompileOptions {
     pub release: Option<u32>,
     pub encoding: Option<String>,
+    /// JavaCompile.options.debug (defaults to true, matching Gradle, which
+    /// passes `-g` so stack traces and debuggers get local variable tables).
+    pub debug: Option<bool>,
     pub extra_args: Vec<String>,
 }
 

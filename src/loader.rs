@@ -2440,6 +2440,9 @@ fn apply_compile_property(opts: &mut CompileOptions, path: &[String], value: Val
                 opts.encoding = Some(s);
             }
         }
+        Some("debug") => {
+            opts.debug = Some(value.as_bool().unwrap_or_else(|| value.truthy()));
+        }
         Some("compilerArgs") => {
             let mut args = Vec::new();
             flatten_strings(value, &mut args);

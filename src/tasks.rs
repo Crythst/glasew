@@ -420,6 +420,12 @@ fn compile_task(env: &TaskEnv, test: bool) -> Result<TaskExecution> {
     }
     args.push("-encoding".into());
     args.push(encoding.clone());
+    // Gradle's JavaCompile defaults `options.debug = true` and passes `-g`.
+    if compile_opts.debug.unwrap_or(true) {
+        args.push("-g".into());
+    } else {
+        args.push("-g:none".into());
+    }
     args.push("-d".into());
     args.push(classes_dir.to_string_lossy().to_string());
     if !cp.entries.is_empty() {
@@ -1694,9 +1700,10 @@ fn jar_task(env: &TaskEnv) -> Result<TaskExecution> {
         }
     }
 
-    // Loom compacts fabric.mod.json and injects the `jars` list while
-    // packaging the mod jar.
-    if project.plugins.contains("fabric-loom") {
+    // Loom injects the `jars` list into fabric.mod.json when include(...) jars
+    // are embedded. Without embedded jars, leave the processResources output
+    // untouched so it matches a plain Gradle jar byte-for-byte.
+    if project.plugins.contains("fabric-loom") && !loom_include_entries.is_empty() {
         if let Some(pos) = entries
             .iter()
             .position(|(name, _)| name == "fabric.mod.json")

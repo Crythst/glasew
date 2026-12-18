@@ -346,8 +346,8 @@ Generated:
     `Fabric-Mixin-Compile-Extensions-Version`、`Fabric-Minecraft-Version`、`Fabric-Tiny-Remapper-Version`、
     `Fabric-Loader-Version`、`Fabric-Mixin-Version`、`Fabric-Mixin-Group`（Gradle 版本从 `.gradle/` 或 wrapper
     配置探测，Loom 版本取自插件声明，Mixin/Tiny-Remapper 版本取缓存）；
-  - 打包 `jar` 时把 `fabric.mod.json` 压缩为单行 JSON（Gson HTML-safe 转义，`< > = & '` 转成 `\uXXXX`），
-    并把 `include(...)` 的 jar 列表追加到 `jars` 字段（保留原有字段顺序）；
+  - 没有 `include(...)` 嵌入 jar 时，`jar` 中的 `fabric.mod.json` 保持 `processResources` 展开后的原样格式；
+    存在嵌入 jar 时，将 jar 列表追加到 `jars` 字段（保留原有字段顺序，压缩为单行 JSON 并做 Gson HTML-safe 转义）；
 - **Loom 工程资源/打包链路**：配合自定义 `Copy`/`Zip` 任务、`processResources { filesMatching { expand } }`、
   `jar { from(...) }`、`sourcesJar`，可完整跑通资源生成、占位符展开、测试与打包。
 
@@ -376,10 +376,11 @@ Generated:
 与 Gradle/Loom 产物的对比（以 Crythst 为例）：
 
 - 主 jar 的 `META-INF/MANIFEST.MF`：**与 Gradle/Loom 逐字节一致**；
-- 主 jar 的 `fabric.mod.json`：**与 Gradle/Loom 逐字节一致**（压缩、HTML-safe 转义、`jars` 列表）；
+- 主 jar 的 `fabric.mod.json`：无嵌入 jar 时**与 Gradle/Loom 逐字节一致**（保留 `processResources` 展开后的格式）；
 - 嵌入的 `META-INF/jars/Libbulletjme-Linux64-23.2.0.jar`：条目数量、顺序、每个条目的内容（包括新生成的
   `fabric.mod.json`）完全一致；仅 ZIP 压缩流/时间戳等元数据导致最终字节数与 Gradle 略有差异；
-- class 文件、资源内容、sources jar 条目集合与当前源码一致（原始 Gradle 产物较早，部分 class/资源为旧版本）；
+- class 文件与 Gradle 一样默认携带 `-g` 调试信息（LocalVariableTable），字节码指令一致；
+  资源内容、sources jar 条目集合与当前源码一致（原始 Gradle 产物较早，部分 class/资源为旧版本）；
 - 目录条目集合可能略有不同（不影响类加载与运行）。
 
 有意跳过 / 仍不支持：
