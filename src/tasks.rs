@@ -1935,6 +1935,45 @@ fn junit_platform_version(modules: &BTreeMap<ModuleId, String>) -> String {
     "1.11.4".to_string()
 }
 
+fn concise_test_output(output: &str, framework: &str) -> String {
+    if framework == "junit-platform" {
+        let mut lines = output.lines();
+        while let Some(line) = lines.next() {
+            if line.contains("Test run finished after") {
+                let mut out = String::new();
+                out.push_str(line);
+                out.push('\n');
+                for line in lines {
+                    if line.trim_start().starts_with('[') {
+                        out.push_str(line);
+                        out.push('\n');
+                    } else {
+                        break;
+                    }
+                }
+                return out;
+            }
+        }
+        String::new()
+    } else {
+        let kept: Vec<&str> = output
+            .lines()
+            .map(str::trim)
+            .filter(|line| {
+                line.starts_with("Time:")
+                    || line.starts_with("OK (")
+                    || line.starts_with("Tests run:")
+                    || line.starts_with("FAILURES")
+            })
+            .collect();
+        if kept.is_empty() {
+            String::new()
+        } else {
+            format!("{}\n", kept.join("\n"))
+        }
+    }
+}
+
 fn test_task(env: &TaskEnv) -> Result<TaskExecution> {
     let project = env.project;
     let test_classes_dir = project.classes_dir(true);
@@ -2156,7 +2195,14 @@ fn test_task(env: &TaskEnv) -> Result<TaskExecution> {
         );
     }
     save_state(project, "test", &fingerprint)?;
-    Ok(TaskExecution::with_output(TaskStatus::Executed, combined))
+    // Keep normal builds concise: test stdout/stderr is hidden on success
+    // (matching Gradle) and shown for failures or with `--info`.
+    let displayed = if env.opts.info {
+        combined
+    } else {
+        concise_test_output(&combined, framework)
+    };
+    Ok(TaskExecution::with_output(TaskStatus::Executed, displayed))
 }
 
 // ---------------------------------------------------------------------------
@@ -2750,6 +2796,22 @@ fn loom_gen_sources_task(env: &TaskEnv) -> Result<TaskExecution> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concise_junit_summary_output() {
+        let noisy = "STDOUT-LOG hi\n\nTest run finished after 83 ms\n[         4 containers found      ]\n[         1 tests successful      ]\n[         0 tests failed          ]\n\nSTDERR-LOG err\n";
+        let summary = concise_test_output(noisy, "junit-platform");
+        assert!(summary.contains("Test run finished after 83 ms"));
+        assert!(summary.contains("[         1 tests successful      ]"));
+        assert!(!summary.contains("STDOUT-LOG"));
+        assert!(!summary.contains("STDERR-LOG"));
+
+        let junit4 = "noisy log\nOK (2 tests)\nTime: 0.01\n";
+        let summary = concise_test_output(junit4, "junit4");
+        assert!(summary.contains("OK (2 tests)"));
+        assert!(summary.contains("Time: 0.01"));
+        assert!(!summary.contains("noisy log"));
+    }
 
     #[test]
     fn manifest_wrapping() {

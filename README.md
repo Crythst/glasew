@@ -113,7 +113,7 @@ glasew -p /path/to/gradle-project migrate --replace-gradlew
 | `jar` | 纯 Rust 写 ZIP/JAR，支持 `manifest { attributes ... }`、`archiveBaseName`、`archiveVersion`、`archiveFileName`、`destinationDirectory`、`from(...) { rename ... }`、`include` / `exclude`、`duplicatesStrategy = DuplicatesStrategy.EXCLUDE`；Fabric Loom 下自动把 `include(...)` 配置的 jar 嵌入 `META-INF/jars/` |
 | `sourcesJar` | `java { withSourcesJar() }` 时自动启用并加入 `assemble`；支持 `tasks.named('sourcesJar') { dependsOn ...; exclude ... }` |
 | 自定义 `Copy` / `Zip` / `Exec` 任务 | `tasks.register('name', Copy|Zip|Exec) { ... }`；Copy/Zip 支持 `from`、`into`、`zipTree`、`configurations.X.collect { zipTree(it) }`、`include` / `exclude`、`eachFile` 路径重写、`rename`、`expand`、`dependsOn`、`duplicatesStrategy`、`destinationDirectory`、`archiveBaseName/Version/Classifier/Extension/FileName`；Exec 支持 `commandLine`、`executable`、`args`、`workingDir`、`onlyIf` |
-| `test` | JUnit Platform（5.x / 6.x Console Standalone）与 JUnit 4；支持 `--tests` 过滤、`systemProperty`、`environment`、`jvmArgs` |
+| `test` | JUnit Platform（5.x / 6.x Console Standalone）与 JUnit 4；支持 `--tests` 过滤、`systemProperty`、`environment`、`jvmArgs`；成功时默认只显示测试摘要，完整测试日志用 `--info` 或失败时自动输出 |
 | `run` | 运行 `application` 插件配置的 `mainClass`，`--args="..."` 传参 |
 | `runClient` / `runServer` | Fabric Loom 运行任务：自举/复用 Minecraft、Fabric Loader、natives 与 assets，支持 `loom { runs { ... } }` 自定义 run 配置（`runDir`、`vmArgs`、`programArgs`、`environment`） |
 | `assemble` / `check` / `build` | 与 Gradle 生命周期一致：`build = assemble + check`，`check` 运行测试 |
