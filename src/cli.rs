@@ -29,6 +29,8 @@ pub struct Options {
     pub migrate_dry_run: bool,
     /// `glasew migrate --warm-cache`
     pub migrate_warm_cache: bool,
+    /// `glasew migrate --bundle`
+    pub migrate_bundle: bool,
     /// `glasew migrate --force`
     pub force: bool,
 }
@@ -59,6 +61,7 @@ pub fn parse_args(args: Vec<String>) -> Result<ParseOutcome> {
         migrate_replace_gradlew: false,
         migrate_dry_run: false,
         migrate_warm_cache: false,
+        migrate_bundle: false,
         force: false,
     };
 
@@ -95,6 +98,7 @@ pub fn parse_args(args: Vec<String>) -> Result<ParseOutcome> {
             "--replace-gradlew" => opts.migrate_replace_gradlew = true,
             "--dry-run" => opts.migrate_dry_run = true,
             "--warm-cache" => opts.migrate_warm_cache = true,
+            "--bundle" => opts.migrate_bundle = true,
             "--force" => opts.force = true,
             "--no-daemon" | "--daemon" | "--no-build-cache" | "--build-cache"
             | "--offline-mode" => {}
@@ -249,6 +253,7 @@ pub fn print_help() {
 migrate 选项:
       --dry-run                只分析并打印将要生成的文件，不写入磁盘
       --replace-gradlew        备份原 gradlew / gradlew.bat 并用 glasew 启动脚本替换
+      --bundle                 把当前 glasew 二进制复制到 gradle/glasew/ 以便随仓库提交
       --warm-cache             迁移时预先解析依赖并准备 Loom 缓存
       --force                  覆盖非 glasew 生成的同名文件（原文件备份为 .bak）
 

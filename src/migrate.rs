@@ -66,31 +66,22 @@ fn toml_string_array(items: &[String]) -> String {
     )
 }
 
-fn sh_single_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
-
 fn render_unix_wrapper() -> String {
-    let exe = std::env::current_exe()
-        .ok()
-        .and_then(|p| fs::canonicalize(&p).ok().or(Some(p)))
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|| "glasew".to_string());
-    let fallback = sh_single_quote(&exe);
     format!(
         r#"#!/usr/bin/env sh
 # {MANAGED_MARKER} (glasew-wrapper: generated).
 # Runs glasew against the Gradle project in this directory.
 set -e
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+BUNDLED="$SCRIPT_DIR/gradle/glasew/glasew"
 if [ -n "${{GLASEW_BIN:-}}" ] && [ -x "$GLASEW_BIN" ]; then
   BIN="$GLASEW_BIN"
+elif [ -x "$BUNDLED" ]; then
+  BIN="$BUNDLED"
 elif command -v glasew >/dev/null 2>&1; then
   BIN="glasew"
-elif [ -x {fallback} ]; then
-  BIN={fallback}
 else
-  echo "glasew not found. Set GLASEW_BIN or add glasew to PATH." >&2
+  echo "glasew not found. Put a binary at gradle/glasew/glasew, set GLASEW_BIN, or add glasew to PATH." >&2
   exit 127
 fi
 exec "$BIN" -p "$SCRIPT_DIR" "$@"
@@ -99,14 +90,32 @@ exec "$BIN" -p "$SCRIPT_DIR" "$@"
 }
 
 fn render_bat_wrapper() -> String {
-    let exe = std::env::current_exe()
-        .ok()
-        .and_then(|p| fs::canonicalize(&p).ok().or(Some(p)))
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|| "glasew.exe".to_string());
     format!(
-        "@echo off\r\nrem {MANAGED_MARKER} (glasew-wrapper: generated).\r\nsetlocal\r\nset \"PROJECT_DIR=%~dp0\"\r\nif defined GLASEW_BIN (\r\n  \"%GLASEW_BIN%\" -p \"%PROJECT_DIR%\" %*\r\n  exit /b %ERRORLEVEL%\r\n)\r\nwhere glasew >nul 2>nul\r\nif %ERRORLEVEL%==0 (\r\n  glasew -p \"%PROJECT_DIR%\" %*\r\n  exit /b %ERRORLEVEL%\r\n)\r\nif exist \"{exe}\" (\r\n  \"{exe}\" -p \"%PROJECT_DIR%\" %*\r\n  exit /b %ERRORLEVEL%\r\n)\r\necho glasew not found. Set GLASEW_BIN or add glasew to PATH. 1>&2\r\nexit /b 127\r\n"
+        "@echo off\r\nrem {MANAGED_MARKER} (glasew-wrapper: generated).\r\nsetlocal\r\nset \"PROJECT_DIR=%~dp0\"\r\nif defined GLASEW_BIN (\r\n  \"%GLASEW_BIN%\" -p \"%PROJECT_DIR%\" %*\r\n  exit /b %ERRORLEVEL%\r\n)\r\nif exist \"%PROJECT_DIR%gradle\\glasew\\glasew.exe\" (\r\n  \"%PROJECT_DIR%gradle\\glasew\\glasew.exe\" -p \"%PROJECT_DIR%\" %*\r\n  exit /b %ERRORLEVEL%\r\n)\r\nwhere glasew >nul 2>nul\r\nif %ERRORLEVEL%==0 (\r\n  glasew -p \"%PROJECT_DIR%\" %*\r\n  exit /b %ERRORLEVEL%\r\n)\r\necho glasew not found. Put a binary at gradle\\glasew\\glasew.exe, set GLASEW_BIN, or add glasew to PATH. 1>&2\r\nexit /b 127\r\n"
     )
+}
+
+fn bundle_binary(root: &Path, opts: &Options, report: &mut MigrationReport) -> Result<()> {
+    let current = std::env::current_exe().context("could not locate current glasew executable")?;
+    let current = fs::canonicalize(&current).unwrap_or(current);
+    let file_name = if cfg!(windows) { "glasew.exe" } else { "glasew" };
+    let dir = root.join("gradle").join("glasew");
+    let target = dir.join(file_name);
+    report.generated.push(display_relative(&target, root));
+    if opts.migrate_dry_run {
+        return Ok(());
+    }
+    fs::create_dir_all(&dir)
+        .with_context(|| format!("failed to create {}", dir.display()))?;
+    fs::copy(&current, &target).with_context(|| {
+        format!(
+            "failed to copy {} to {}",
+            current.display(),
+            target.display()
+        )
+    })?;
+    make_executable(&target)?;
+    Ok(())
 }
 
 fn is_managed(path: &Path) -> bool {
@@ -616,6 +625,9 @@ pub fn run(opts: &Options) -> Result<()> {
 
     if opts.migrate_replace_gradlew {
         replace_gradle_wrapper_files(&root, &unix_wrapper, &bat_wrapper, opts, &mut report)?;
+    }
+    if opts.migrate_bundle {
+        bundle_binary(&root, opts, &mut report)?;
     }
 
     print_report(&report, &project_name);

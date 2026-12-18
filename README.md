@@ -263,13 +263,15 @@ glasew 直接读取原有的 `settings.gradle[.kts]`、`build.gradle[.kts]`、`g
    - 即使当前构建脚本暂时无法被 glasew 完整加载，也会输出迁移报告并生成启动脚本，同时把加载错误列为警告。
 2. **生成迁移文件**
    - `glasew.toml`：迁移元数据（根工程名、工程列表、是否启用 Loom、Loom runs、自定义任务等）；
-   - `glasew`：可执行的 Unix 启动脚本。依次尝试 `$GLASEW_BIN` → `PATH` 上的 `glasew` → 迁移时的
-     glasew 可执行文件路径，自动以脚本所在目录为 `-p` 工程目录；
-   - `glasew.bat`：Windows 启动脚本；
+   - `glasew`：可执行的 Unix 启动脚本。依次尝试 `$GLASEW_BIN` → 工程内 `gradle/glasew/glasew`
+     → `PATH` 上的 `glasew`，自动以脚本所在目录为 `-p` 工程目录；
+   - `glasew.bat`：Windows 启动脚本，同样优先使用工程内 `gradle\glasew\glasew.exe`；
    - 已存在的非 glasew 生成文件默认跳过，不会覆盖；`--force` 会先备份为 `*.bak` 再覆盖。
 3. **可选操作**
    - `--replace-gradlew`：把原 `gradlew` / `gradlew.bat` 备份为 `gradlew.gradle-backup` /
      `gradlew.bat.gradle-backup`，并替换为调用 glasew 的启动脚本；之后 `./gradlew build` 实际执行 glasew；
+   - `--bundle`：把当前 glasew 二进制复制到 `gradle/glasew/glasew`（Windows 为 `glasew.exe`），
+     使启动脚本不依赖本机路径，可把二进制随仓库一起提交；
    - `--warm-cache`：迁移时预先解析主编译依赖、准备 Loom 运行时/缓存（离线环境下若缓存已存在也可用）；
    - `--dry-run`：只打印报告和将要生成的文件，不写入磁盘。
 
