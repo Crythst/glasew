@@ -27,6 +27,8 @@ pub enum Stmt {
         then_block: Block,
         else_block: Option<Block>,
     },
+    /// `throw new GradleException(...)` / `throw expr`.
+    Throw(Expr),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -667,6 +669,12 @@ impl Parser {
         if self.is_ident("if") && self.is_sym_at(1, "(") {
             return self.parse_if_stmt();
         }
+        if self.is_ident("throw") {
+            self.next();
+            self.skip_newlines();
+            let expr = self.parse_expr()?;
+            return Ok(Stmt::Throw(expr));
+        }
         // Groovy `def x = ...` and Kotlin `val x = ...` / `var x = ...` are
         // treated as plain assignments to extra properties.
         if self.is_ident("def") || self.is_ident("val") || self.is_ident("var") {
@@ -1190,6 +1198,40 @@ impl Parser {
                 "true" => Ok(Expr::Bool(true)),
                 "false" => Ok(Expr::Bool(false)),
                 "null" => Ok(Expr::Null),
+                "new" => {
+                    self.skip_newlines();
+                    let mut type_name = match self.next() {
+                        Tok::Ident(part) => part,
+                        other => bail!(
+                            "expected type name after 'new' at line {}, found {:?}",
+                            line,
+                            other
+                        ),
+                    };
+                    while self.eat_sym(".") {
+                        match self.next() {
+                            Tok::Ident(part) => {
+                                type_name.push('.');
+                                type_name.push_str(&part);
+                            }
+                            other => bail!(
+                                "expected type name after '.' at line {}, found {:?}",
+                                self.line(),
+                                other
+                            ),
+                        }
+                    }
+                    let args = if self.is_sym("(") {
+                        self.parse_paren_args()?
+                    } else {
+                        Vec::new()
+                    };
+                    Ok(Expr::Call {
+                        callee: Box::new(Expr::Ident(type_name)),
+                        args,
+                        block: None,
+                    })
+                }
                 _ => Ok(Expr::Ident(name)),
             },
             Tok::Sym(s) if s == "(" => {
@@ -1458,6 +1500,32 @@ mod tests {
         let script = parse_script(src).unwrap();
         assert_eq!(script.stmts.len(), 6);
         assert!(matches!(script.stmts[1], Stmt::If { .. }));
+    }
+
+    #[test]
+    fn parses_throw_new_exception() {
+        let src = r#"
+            dependencies {
+                def jar = providers.gradleProperty('jar').getOrElse("build/x.jar")
+                if (!file(jar).isFile()) {
+                    throw new GradleException(
+                        "missing: ${jar}\n" +
+                            "build it first")
+                }
+            }
+        "#;
+        let script = parse_script(src).unwrap();
+        let Stmt::Expr(Expr::Call {
+            block: Some(block), ..
+        }) = &script.stmts[0]
+        else {
+            panic!("expected dependencies block");
+        };
+        assert!(matches!(block.stmts[0], Stmt::Assign { .. }));
+        let Stmt::If { then_block, .. } = &block.stmts[1] else {
+            panic!("expected if statement");
+        };
+        assert!(matches!(then_block.stmts[0], Stmt::Throw(_)));
     }
 
     #[test]

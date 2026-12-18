@@ -414,3 +414,58 @@ fn android_projects_are_explicitly_rejected() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn dependencies_block_supports_scripts_throw_new_exception() {
+    let root = temp_dir("depexception");
+    let project = root.join("guard-demo");
+    let cache = root.join("cache");
+    fs::create_dir_all(&project).unwrap();
+    write(
+        &project.join("build.gradle"),
+        r#"
+plugins {
+    id 'java'
+}
+
+dependencies {
+    def extraJar = providers.gradleProperty('extra_jar').getOrElse(
+            "${rootDir}/libs/extra.jar")
+    if (!file(extraJar).isFile()) {
+        throw new GradleException(
+                "extra jar not found: ${extraJar}\n" +
+                        "or pass -Pextra_jar=/absolute/path/to/extra.jar")
+    }
+    implementation files(extraJar)
+}
+"#,
+    );
+
+    // Missing file must fail during evaluation with the interpolated message
+    // from the thrown GradleException (not a parser error).
+    let out = run(&project, &cache, &["tasks"]);
+    let out_text = text(&out);
+    assert!(!out.status.success(), "{}", out_text);
+    assert!(out_text.contains("extra jar not found:"), "{}", out_text);
+    assert!(
+        out_text.contains("or pass -Pextra_jar=/absolute/path/to/extra.jar"),
+        "{}",
+        out_text
+    );
+    assert!(!out_text.contains("failed to parse"), "{}", out_text);
+
+    // Providing the file via -P makes the condition false and evaluation pass.
+    let override_jar = root.join("override.jar");
+    write(&override_jar, "not a real jar, only existence is checked\n");
+    let prop = format!("-Pextra_jar={}", override_jar.display());
+    let out = run(&project, &cache, &[&prop, "tasks"]);
+    let out_text = text(&out);
+    assert!(out.status.success(), "{}", out_text);
+    assert!(
+        out_text.contains("Tasks runnable from root project"),
+        "{}",
+        out_text
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}

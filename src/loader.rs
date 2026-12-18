@@ -349,6 +349,24 @@ fn unescape_property(s: &str) -> String {
     out
 }
 
+fn throw_message<F>(expr: &Expr, mut eval: F) -> Result<String>
+where
+    F: FnMut(&Expr) -> Result<Value>,
+{
+    let message = match expr {
+        Expr::Call { args, .. } if !args.is_empty() => eval(&args[0])?.stringify(),
+        Expr::Call { callee, .. } => {
+            format!("{} thrown in build script", script::expr_label(callee))
+        }
+        other => eval(other)?.stringify(),
+    };
+    if message.trim().is_empty() {
+        Ok("build script threw an exception".to_string())
+    } else {
+        Ok(message)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Settings evaluation
 // ---------------------------------------------------------------------------
@@ -517,6 +535,13 @@ fn parse_settings(
             }
             Stmt::If { .. } => {
                 // Conditional settings blocks are uncommon; ignore them.
+            }
+            Stmt::Throw(expr) => {
+                let root_name = out.root_name.clone();
+                let mut ctx =
+                    EvalCtx::new(&mut temp, catalog, gradle_props, system_props, &root_name);
+                let message = throw_message(expr, |e| ctx.eval(e))?;
+                bail!("{}", message);
             }
         }
     }
@@ -726,6 +751,10 @@ fn apply_stmt(project: &mut Project, stmt: &Stmt, env: &mut ApplyEnv) -> Result<
             } else {
                 Ok(())
             }
+        }
+        Stmt::Throw(expr) => {
+            let message = throw_message(expr, |e| eval_in(project, env, e))?;
+            bail!("{}", message)
         }
     }
 }
@@ -1619,6 +1648,14 @@ fn apply_dependencies_block(
     env: &mut ApplyEnv,
 ) -> Result<()> {
     for stmt in &block.stmts {
+        if let Stmt::Assign { target, op, value } = stmt {
+            apply_assignment(project, target, *op, value, env)?;
+            continue;
+        }
+        if let Stmt::Throw(expr) = stmt {
+            let message = throw_message(expr, |e| eval_in(project, env, e))?;
+            bail!("{}", message);
+        }
         // Conditional dependencies (`if (file(jar).isFile()) { compileOnly ... }`)
         // are evaluated recursively inside the dependencies block.
         if let Stmt::If {
