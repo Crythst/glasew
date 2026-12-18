@@ -23,7 +23,7 @@ fn main() {
     let outcome = match cli::parse_args(args) {
         Ok(outcome) => outcome,
         Err(err) => {
-            eprintln!("error: {:#}", err);
+            eprintln!("{} {:#}", util::color_stderr("1;31", "error:"), err);
             std::process::exit(2);
         }
     };
@@ -51,7 +51,7 @@ fn main() {
         .any(|task| task == "migrate" || task == "migrate-gradle");
     if wants_migrate {
         if let Err(err) = migrate::run(&opts) {
-            eprintln!("error: {:#}", err);
+            eprintln!("{} {:#}", util::color_stderr("1;31", "error:"), err);
             std::process::exit(1);
         }
         opts.tasks
@@ -74,8 +74,14 @@ fn main() {
             if !opts.quiet {
                 println!();
                 println!(
-                    "BUILD SUCCESSFUL in {}",
-                    util::format_duration(started.elapsed())
+                    "{}",
+                    util::color_stdout(
+                        "1;32",
+                        format!(
+                            "BUILD SUCCESSFUL in {}",
+                            util::format_duration(started.elapsed())
+                        )
+                    )
                 );
                 if summary.actionable > 0 {
                     let mut parts = vec![format!("{} executed", summary.executed)];
@@ -89,9 +95,15 @@ fn main() {
                         parts.push(format!("{} skipped", summary.skipped));
                     }
                     println!(
-                        "{} actionable tasks: {}",
-                        summary.actionable,
-                        parts.join(", ")
+                        "{}",
+                        util::color_stdout(
+                            "2",
+                            format!(
+                                "{} actionable tasks: {}",
+                                summary.actionable,
+                                parts.join(", ")
+                            )
+                        )
                     );
                 }
             }
@@ -107,17 +119,24 @@ fn print_build_failed(err: &anyhow::Error, opts: &cli::Options, started: Instant
     if !opts.quiet {
         println!();
         println!(
-            "BUILD FAILED in {}",
-            util::format_duration(started.elapsed())
+            "{}",
+            util::color_stdout(
+                "1;31",
+                format!(
+                    "BUILD FAILED in {}",
+                    util::format_duration(started.elapsed())
+                )
+            )
         );
     }
     eprintln!();
-    eprintln!("* What went wrong:");
-    if opts.stacktrace {
-        eprintln!("{:?}", err);
+    eprintln!("{}", util::color_stderr("1;31", "* What went wrong:"));
+    let details = if opts.stacktrace {
+        format!("{:?}", err)
     } else {
-        eprintln!("{:#}", err);
-    }
+        format!("{:#}", err)
+    };
+    eprintln!("{}", util::color_stderr("31", details));
     eprintln!();
 }
 

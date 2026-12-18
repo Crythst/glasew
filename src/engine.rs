@@ -500,12 +500,28 @@ fn print_execution(id: &TaskId, outcome: &Result<TaskExecution>, streamed: bool)
                 }
                 return;
             }
-            let path = id.full_path();
+            let path = util::color_stdout("1;36", id.full_path());
+            let label = util::color_stdout("2", "Task");
             match exec.status {
-                TaskStatus::Executed | TaskStatus::Lifecycle => println!("> Task {}", path),
-                TaskStatus::UpToDate => println!("> Task {} UP-TO-DATE", path),
-                TaskStatus::NoSource => println!("> Task {} NO-SOURCE", path),
-                TaskStatus::Skipped => println!("> Task {} SKIPPED", path),
+                TaskStatus::Executed | TaskStatus::Lifecycle => println!("> {} {}", label, path),
+                TaskStatus::UpToDate => println!(
+                    "> {} {} {}",
+                    label,
+                    path,
+                    util::color_stdout("32", "UP-TO-DATE")
+                ),
+                TaskStatus::NoSource => println!(
+                    "> {} {} {}",
+                    label,
+                    path,
+                    util::color_stdout("2", "NO-SOURCE")
+                ),
+                TaskStatus::Skipped => println!(
+                    "> {} {} {}",
+                    label,
+                    path,
+                    util::color_stdout("33", "SKIPPED")
+                ),
             }
             if !exec.output.is_empty() {
                 print!("{}", exec.output);
@@ -515,7 +531,12 @@ fn print_execution(id: &TaskId, outcome: &Result<TaskExecution>, streamed: bool)
             }
         }
         Err(_) => {
-            println!("> Task {} FAILED", id.full_path());
+            println!(
+                "> {} {} {}",
+                util::color_stdout("2", "Task"),
+                util::color_stdout("1;36", id.full_path()),
+                util::color_stdout("1;31", "FAILED")
+            );
         }
     }
 }
@@ -576,7 +597,11 @@ fn execute_graph(
         };
 
         if streamed {
-            println!("> Task {}", batch[0].full_path());
+            println!(
+                "> {} {}",
+                util::color_stdout("2", "Task"),
+                util::color_stdout("1;36", batch[0].full_path())
+            );
         }
 
         let started = Instant::now();
@@ -762,16 +787,29 @@ fn task_rows(project: &Project) -> Vec<(String, u32, String)> {
 
 fn print_task_rows(project: &Project) {
     for (name, _, description) in task_rows(project) {
-        println!("{:<20} {}", name, description);
+        let padded = format!("{:<20}", name);
+        println!("{} {}", util::color_stdout("1;36", padded), description);
     }
 }
 
 fn print_tasks_for_project(build: &Build, project: &Project) {
     println!();
     if project.is_root() {
-        println!("Tasks runnable from root project '{}':", build.root_name);
+        println!(
+            "{}",
+            util::color_stdout(
+                "1",
+                format!("Tasks runnable from root project '{}':", build.root_name)
+            )
+        );
     } else {
-        println!("Tasks runnable from project '{}':", project.path);
+        println!(
+            "{}",
+            util::color_stdout(
+                "1",
+                format!("Tasks runnable from project '{}':", project.path)
+            )
+        );
     }
     println!();
     print_task_rows(project);

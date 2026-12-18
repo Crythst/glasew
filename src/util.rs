@@ -4,6 +4,7 @@
 use anyhow::{Context, Result};
 use sha1::{Digest, Sha1};
 use std::fs;
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -14,8 +15,87 @@ const QUIET: u8 = 0;
 const NORMAL: u8 = 1;
 const INFO: u8 = 2;
 
+const COLOR_AUTO: u8 = 0;
+const COLOR_ALWAYS: u8 = 1;
+const COLOR_NEVER: u8 = 2;
+
 static LOG_LEVEL: AtomicU8 = AtomicU8::new(NORMAL);
+static COLOR_MODE: AtomicU8 = AtomicU8::new(COLOR_AUTO);
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Select color output: `auto` (default), `always` or `never`.
+pub fn set_color_mode(mode: &str) -> Result<()> {
+    let value = match mode.to_ascii_lowercase().as_str() {
+        "auto" | "tty" => COLOR_AUTO,
+        "always" | "force" | "on" => COLOR_ALWAYS,
+        "never" | "off" | "none" => COLOR_NEVER,
+        _ => anyhow::bail!(
+            "invalid color mode '{}' (expected auto, always or never)",
+            mode
+        ),
+    };
+    COLOR_MODE.store(value, Ordering::Relaxed);
+    Ok(())
+}
+
+fn auto_colors(is_terminal: bool) -> bool {
+    if let Ok(mode) = std::env::var("GLASEW_COLOR") {
+        match mode.to_ascii_lowercase().as_str() {
+            "always" | "force" | "on" | "1" => return true,
+            "never" | "off" | "none" | "0" => return false,
+            _ => {}
+        }
+    }
+    if let Some(v) = std::env::var_os("NO_COLOR") {
+        if !v.is_empty() {
+            return false;
+        }
+    }
+    if let Some(v) = std::env::var_os("CLICOLOR_FORCE") {
+        let v = v.to_string_lossy();
+        if !v.is_empty() && v != "0" {
+            return true;
+        }
+    }
+    if std::env::var_os("CLICOLOR")
+        .map(|v| v == "0")
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    if std::env::var("TERM").map(|t| t == "dumb").unwrap_or(false) {
+        return false;
+    }
+    is_terminal
+}
+
+fn colors_enabled(is_terminal: bool) -> bool {
+    match COLOR_MODE.load(Ordering::Relaxed) {
+        COLOR_ALWAYS => true,
+        COLOR_NEVER => false,
+        _ => auto_colors(is_terminal),
+    }
+}
+
+/// Wrap `text` with an ANSI SGR style when stdout is a color-capable terminal.
+pub fn color_stdout(code: &str, text: impl AsRef<str>) -> String {
+    let text = text.as_ref();
+    if colors_enabled(std::io::stdout().is_terminal()) {
+        format!("\x1b[{}m{}\x1b[0m", code, text)
+    } else {
+        text.to_string()
+    }
+}
+
+/// Wrap `text` with an ANSI SGR style when stderr is a color-capable terminal.
+pub fn color_stderr(code: &str, text: impl AsRef<str>) -> String {
+    let text = text.as_ref();
+    if colors_enabled(std::io::stderr().is_terminal()) {
+        format!("\x1b[{}m{}\x1b[0m", code, text)
+    } else {
+        text.to_string()
+    }
+}
 
 pub fn set_log_level(quiet: bool, info: bool) {
     let level = if quiet {
@@ -34,13 +114,22 @@ pub fn info_enabled() -> bool {
 
 pub fn info(msg: impl AsRef<str>) {
     if LOG_LEVEL.load(Ordering::Relaxed) >= INFO {
-        println!("{}", msg.as_ref());
+        let msg = msg.as_ref();
+        if let Some(rest) = msg.strip_prefix("glasew:") {
+            println!(
+                "{} {}",
+                color_stdout("1;36", "glasew:"),
+                color_stdout("2", rest.trim_start())
+            );
+        } else {
+            println!("{}", color_stdout("2", msg));
+        }
     }
 }
 
 pub fn warn(msg: impl AsRef<str>) {
     if LOG_LEVEL.load(Ordering::Relaxed) >= NORMAL {
-        eprintln!("warning: {}", msg.as_ref());
+        eprintln!("{} {}", color_stderr("1;33", "warning:"), msg.as_ref());
     }
 }
 
@@ -438,5 +527,17 @@ mod tests {
     #[test]
     fn base64_basic() {
         assert_eq!(base64(b"user:pass"), "dXNlcjpwYXNz");
+    }
+
+    #[test]
+    fn color_modes() {
+        set_color_mode("always").unwrap();
+        assert_eq!(color_stdout("32", "ok"), "\x1b[32mok\x1b[0m");
+        assert_eq!(color_stderr("31", "bad"), "\x1b[31mbad\x1b[0m");
+        set_color_mode("never").unwrap();
+        assert_eq!(color_stdout("32", "ok"), "ok");
+        assert_eq!(color_stderr("31", "bad"), "bad");
+        set_color_mode("auto").unwrap();
+        assert!(set_color_mode("purple").is_err());
     }
 }

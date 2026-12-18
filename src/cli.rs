@@ -88,6 +88,10 @@ pub fn parse_args(args: Vec<String>) -> Result<ParseOutcome> {
             "--parallel" => opts.parallel = true,
             "--no-parallel" => opts.parallel = false,
             "--stacktrace" | "-s" => opts.stacktrace = true,
+            "--color" => {
+                let value = take_value("--color", &mut i)?;
+                util::set_color_mode(&value)?;
+            }
             "--replace-gradlew" => opts.migrate_replace_gradlew = true,
             "--dry-run" => opts.migrate_dry_run = true,
             "--warm-cache" => opts.migrate_warm_cache = true,
@@ -139,6 +143,8 @@ pub fn parse_args(args: Vec<String>) -> Result<ParseOutcome> {
                     opts.tests.push(value.to_string());
                 } else if let Some(value) = other.strip_prefix("--configuration=") {
                     opts.configuration = Some(value.to_string());
+                } else if let Some(value) = other.strip_prefix("--color=") {
+                    util::set_color_mode(value)?;
                 } else if let Some(value) = other.strip_prefix("--console=") {
                     let _ = value;
                 } else if let Some(value) = other.strip_prefix("--warning-mode=") {
@@ -228,6 +234,8 @@ pub fn print_help() {
       --args "<args>"          run 任务的程序参数，例如 --args="--port 8080"
       --tests <pattern>        test 任务过滤测试类（可多次指定）
       --offline                仅使用本地缓存与本地仓库，不访问网络
+      --color <auto|always|never>
+                               彩色输出控制（默认 auto；也支持 GLASEW_COLOR / NO_COLOR / CLICOLOR_FORCE）
       --refresh-dependencies   重新检查动态版本与 SNAPSHOT 元数据
   -j, --max-workers <n>        并行解析/下载/任务执行的线程数
       --parallel               并行执行无依赖任务（默认开启）

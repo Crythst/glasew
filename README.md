@@ -504,7 +504,11 @@ glasew [选项] [任务...]
 | `--parallel` / `--no-parallel` | 开启 / 关闭任务并行（默认开启） |
 | `-q, --quiet` / `-i, --info` | 安静模式 / 输出依赖解析、缓存复用与任务耗时等详细信息 |
 | `-s, --stacktrace` | 打印完整错误链 |
+| `--color <auto\|always\|never>` | 彩色输出控制（默认 `auto`；也支持 `GLASEW_COLOR` / `NO_COLOR` / `CLICOLOR_FORCE`） |
 | `-v, --version` / `-h, --help` | 版本 / 帮助 |
+
+终端彩色输出会区分任务状态（`UP-TO-DATE` 绿色、`SKIPPED` 黄色、`FAILED` 红色、`NO-SOURCE` 暗色）、
+`BUILD SUCCESSFUL` / `BUILD FAILED`、错误与警告；重定向到文件或管道时自动关闭，可用 `--color always` 强制启用。
 
 `-P`、`-D` 同时支持 `-P key=value`、`--args=...`、`--tests=...` 等等号形式。
 
