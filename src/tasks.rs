@@ -7,7 +7,8 @@ use crate::jdk::{jdk_for_compile, jdk_for_runtime};
 use crate::loader::Build;
 use crate::maven::cache::Fetcher;
 use crate::model::{
-    CopySource, CopySourceSpec, CopySpec, CustomTaskKind, ModuleId, PathOp, Project, RenameSpec,
+    CopySource, CopySourceSpec, CopySpec, CustomTaskKind, ExecOptions, ModuleId, PathOp, Project,
+    RenameSpec,
 };
 use crate::util;
 use anyhow::{bail, Context, Result};
@@ -222,6 +223,7 @@ pub enum TaskStatus {
     Executed,
     UpToDate,
     NoSource,
+    Skipped,
     Lifecycle,
 }
 
@@ -1178,6 +1180,56 @@ fn write_zip_archive(
     Ok(())
 }
 
+fn exec_custom_task(
+    env: &TaskEnv,
+    name: &str,
+    task: &crate::model::CustomTask,
+) -> Result<TaskExecution> {
+    let project = env.project;
+    if !task.enabled {
+        return Ok(TaskExecution::new(TaskStatus::Skipped));
+    }
+    let opts: &ExecOptions = &task.exec;
+    let Some(program) = opts.program.as_deref() else {
+        bail!(
+            "Execution failed for task '{}': Exec task has no command line",
+            name
+        );
+    };
+    let working_dir = opts
+        .working_dir
+        .clone()
+        .unwrap_or_else(|| project.dir.clone());
+    util::info(format!(
+        "glasew: task {} running `{} {}` in {}",
+        name,
+        program,
+        opts.args.join(" "),
+        working_dir.display()
+    ));
+    let status = Command::new(program)
+        .args(&opts.args)
+        .current_dir(&working_dir)
+        .envs(&opts.env)
+        .status()
+        .with_context(|| {
+            format!(
+                "failed to start executable '{}' for task '{}'",
+                program, name
+            )
+        })?;
+    if !status.success() {
+        bail!(
+            "Execution failed for task '{}' in project {}: process '{}' finished with non-zero exit value {}",
+            name,
+            project.path,
+            program,
+            status.code().unwrap_or(-1)
+        );
+    }
+    Ok(TaskExecution::new(TaskStatus::Executed))
+}
+
 fn custom_task(env: &TaskEnv, name: &str) -> Result<TaskExecution> {
     let project = env.project;
     let Some(task) = project.custom_tasks.get(name) else {
@@ -1213,6 +1265,7 @@ fn custom_task(env: &TaskEnv, name: &str) -> Result<TaskExecution> {
             ));
             Ok(TaskExecution::new(TaskStatus::Executed))
         }
+        CustomTaskKind::Exec => exec_custom_task(env, name, task),
     }
 }
 

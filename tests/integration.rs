@@ -469,3 +469,70 @@ dependencies {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn exec_custom_task_provider_chain_and_only_if() {
+    let root = temp_dir("exec-task");
+    let project = root.join("exec-demo");
+    let cache = root.join("cache");
+    fs::create_dir_all(&project).unwrap();
+    write(
+        &project.join("build.gradle"),
+        r#"
+plugins {
+    id 'java'
+}
+
+def flag = providers.gradleProperty('flag').map { it.toBoolean() }.getOrElse(false)
+def osName = System.getProperty('os.name').toLowerCase(Locale.ROOT)
+
+tasks.register('nativeBuild', Exec) {
+    group = 'build'
+    description = "Runs a custom executable on ${osName}."
+    workingDir = layout.projectDirectory.dir('scripts')
+    commandLine 'sh', '-c', 'printf "%s" "$PWD" > marker.txt'
+    onlyIf { !flag }
+}
+"#,
+    );
+    write(&project.join("scripts/.keep"), "");
+
+    let out = run(&project, &cache, &["tasks"]);
+    let out_text = text(&out);
+    assert!(out.status.success(), "{}", out_text);
+    assert!(out_text.contains("nativeBuild"), "{}", out_text);
+    assert!(
+        out_text.contains("Runs a custom executable on "),
+        "{}",
+        out_text
+    );
+    assert!(
+        out_text.contains("linux") || out_text.contains("mac") || out_text.contains("windows"),
+        "{}",
+        out_text
+    );
+
+    let out = run(&project, &cache, &["nativeBuild"]);
+    let out_text = text(&out);
+    assert!(out.status.success(), "{}", out_text);
+    assert!(out_text.contains("> Task :nativeBuild"), "{}", out_text);
+    let marker = project.join("scripts/marker.txt");
+    let content = fs::read_to_string(&marker).unwrap();
+    assert!(content.contains("scripts"), "{}", content);
+
+    fs::remove_file(&marker).unwrap();
+    let out = run(&project, &cache, &["-Pflag=true", "nativeBuild"]);
+    let out_text = text(&out);
+    assert!(out.status.success(), "{}", out_text);
+    assert!(
+        out_text.contains("> Task :nativeBuild SKIPPED"),
+        "{}",
+        out_text
+    );
+    assert!(
+        !marker.exists(),
+        "marker should not be written when onlyIf is false"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}

@@ -3285,6 +3285,7 @@ fn register_custom_task(
     let kind = match simple {
         "Copy" => CustomTaskKind::Copy,
         "Zip" => CustomTaskKind::Zip,
+        "Exec" => CustomTaskKind::Exec,
         _ => return Ok(false),
     };
     let mut task = CustomTask {
@@ -3295,6 +3296,8 @@ fn register_custom_task(
         copy_spec: CopySpec::default(),
         zip: ZipOptions::default(),
         duplicates_exclude: false,
+        exec: ExecOptions::default(),
+        enabled: true,
     };
     parse_custom_task_block(project, &mut task, block, env)?;
     project.custom_tasks.insert(name.to_string(), task);
@@ -3344,6 +3347,23 @@ fn parse_custom_task_block(
                     "archiveFileName" => {
                         task.zip.archive_file_name =
                             Some(eval_in(project, env, value)?.stringify());
+                    }
+                    "workingDir" => {
+                        let v = eval_in(project, env, value)?;
+                        task.exec.working_dir = Some(eval_path_value(project, &v));
+                    }
+                    "executable" => {
+                        task.exec.program = Some(eval_in(project, env, value)?.stringify());
+                    }
+                    "commandLine" => {
+                        if let Value::List(items) = eval_in(project, env, value)? {
+                            let mut parts = Vec::new();
+                            flatten_strings(Value::List(items), &mut parts);
+                            if let Some((program, rest)) = parts.split_first() {
+                                task.exec.program = Some(program.clone());
+                                task.exec.args = rest.to_vec();
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -3433,7 +3453,43 @@ fn parse_custom_task_block(
                             task.zip.extension = Some(v.stringify());
                         }
                     }
-                    "doFirst" | "doLast" | "onlyIf" => {}
+                    "commandLine" | "executable" | "args" => {
+                        let mut values = Vec::new();
+                        for arg in args {
+                            let v = eval_in(project, env, arg)?;
+                            flatten_strings(v, &mut values);
+                        }
+                        match joined.as_str() {
+                            "commandLine" => {
+                                if let Some((program, rest)) = values.split_first() {
+                                    task.exec.program = Some(program.clone());
+                                    task.exec.args = rest.to_vec();
+                                }
+                            }
+                            "executable" => {
+                                if let Some(program) = values.first() {
+                                    task.exec.program = Some(program.clone());
+                                }
+                            }
+                            "args" => task.exec.args.extend(values),
+                            _ => {}
+                        }
+                    }
+                    "onlyIf" => {
+                        let condition = if let Some(inner) = inner_block {
+                            let mut last = Value::Bool(true);
+                            for stmt in &inner.stmts {
+                                if let Stmt::Expr(expr) = stmt {
+                                    last = eval_in(project, env, expr)?;
+                                }
+                            }
+                            last
+                        } else {
+                            eval_first_value(project, env, args)?.unwrap_or(Value::Bool(false))
+                        };
+                        task.enabled = task.enabled && condition.truthy();
+                    }
+                    "doFirst" | "doLast" => {}
                     _ => {}
                 }
             }
@@ -3846,6 +3902,31 @@ fn parse_loom_run_block(
         .unwrap_or_default();
     for stmt in &block.stmts {
         match stmt {
+            Stmt::If {
+                cond,
+                then_block,
+                else_block,
+            } => {
+                if eval_in(project, env, cond)?.truthy() {
+                    parse_loom_run_block(project, task_name, key, then_block, env)?;
+                    cfg = project
+                        .loom_runs
+                        .get(task_name)
+                        .cloned()
+                        .unwrap_or_default();
+                } else if let Some(else_block) = else_block {
+                    parse_loom_run_block(project, task_name, key, else_block, env)?;
+                    cfg = project
+                        .loom_runs
+                        .get(task_name)
+                        .cloned()
+                        .unwrap_or_default();
+                }
+            }
+            Stmt::Throw(expr) => {
+                let message = throw_message(expr, |e| eval_in(project, env, e))?;
+                bail!("{}", message);
+            }
             Stmt::Assign { target, value, .. } => {
                 if let Some(path) = target.static_path() {
                     match path.join(".").as_str() {

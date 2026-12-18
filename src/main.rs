@@ -85,6 +85,9 @@ fn main() {
                     if summary.no_source > 0 {
                         parts.push(format!("{} no-source", summary.no_source));
                     }
+                    if summary.skipped > 0 {
+                        parts.push(format!("{} skipped", summary.skipped));
+                    }
                     println!(
                         "{} actionable tasks: {}",
                         summary.actionable,

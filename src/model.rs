@@ -320,6 +320,26 @@ pub struct ZipOptions {
 pub enum CustomTaskKind {
     Copy,
     Zip,
+    Exec,
+}
+
+#[derive(Clone, Debug)]
+pub struct ExecOptions {
+    pub program: Option<String>,
+    pub args: Vec<String>,
+    pub working_dir: Option<PathBuf>,
+    pub env: BTreeMap<String, String>,
+}
+
+impl Default for ExecOptions {
+    fn default() -> Self {
+        Self {
+            program: None,
+            args: Vec::new(),
+            working_dir: None,
+            env: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -331,6 +351,8 @@ pub struct CustomTask {
     pub copy_spec: CopySpec,
     pub zip: ZipOptions,
     pub duplicates_exclude: bool,
+    pub exec: ExecOptions,
+    pub enabled: bool,
 }
 
 impl CustomTask {

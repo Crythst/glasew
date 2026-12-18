@@ -306,7 +306,11 @@ fn scan_text_warnings(path: &Path, text: &str, report: &mut MigrationReport) {
         }
         if let Some(rest) = line.trim_start().strip_prefix("tasks.register(") {
             // Only Copy / Zip custom tasks are executed; flag other task types.
-            if !rest.contains("Copy") && !rest.contains("Zip") && !rest.contains("Jar") {
+            if !rest.contains("Copy")
+                && !rest.contains("Zip")
+                && !rest.contains("Exec")
+                && !rest.contains("Jar")
+            {
                 report.warnings.push(format!(
                     "{}:{}: custom task type may be ignored by glasew: {}",
                     file_name,
@@ -332,6 +336,7 @@ fn analyze_build(build: &Build, report: &mut MigrationReport) {
             let kind = match task.kind {
                 crate::model::CustomTaskKind::Copy => "Copy",
                 crate::model::CustomTaskKind::Zip => "Zip",
+                crate::model::CustomTaskKind::Exec => "Exec",
             };
             report
                 .custom_tasks

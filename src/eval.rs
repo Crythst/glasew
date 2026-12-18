@@ -6,7 +6,7 @@
 
 use crate::catalog::VersionCatalog;
 use crate::model::{file_url_to_path, Coord, ModuleId, Project};
-use crate::script::{self, Block, Expr};
+use crate::script::{self, Block, Expr, Stmt};
 use crate::util::glob_match;
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::BTreeMap;
@@ -146,6 +146,7 @@ pub struct EvalCtx<'a> {
     /// Extra properties of the root project, visible from subprojects via
     /// `rootProject.ext.name`.
     pub root_extras: Option<&'a BTreeMap<String, Value>>,
+    locals: BTreeMap<String, Value>,
 }
 
 impl<'a> EvalCtx<'a> {
@@ -163,6 +164,7 @@ impl<'a> EvalCtx<'a> {
             system_props,
             root_name,
             root_extras: None,
+            locals: BTreeMap::new(),
         }
     }
 
@@ -350,6 +352,9 @@ impl<'a> EvalCtx<'a> {
     }
 
     fn lookup_ident(&self, name: &str) -> Value {
+        if let Some(v) = self.locals.get(name) {
+            return v.clone();
+        }
         match name {
             "version" => Value::Str(self.project.version_string()),
             "group" => Value::Str(self.project.group.clone().unwrap_or_default()),
@@ -664,12 +669,176 @@ impl<'a> EvalCtx<'a> {
         Ok(out)
     }
 
+    fn eval_provider_call(
+        &mut self,
+        callee: &Expr,
+        args: &[Expr],
+        block: Option<&Block>,
+    ) -> Option<Result<Option<Value>>> {
+        let Expr::Member { object, name } = callee else {
+            return None;
+        };
+        match name.as_str() {
+            "map" => {
+                let base = self.eval_provider_call_expr(object)?;
+                return Some(match base {
+                    Ok(Some(v)) => match block {
+                        Some(block) => self
+                            .eval_closure_with_arg(block, v)
+                            .map(|value| Some(value)),
+                        None => Ok(Some(v)),
+                    },
+                    Ok(None) => Ok(None),
+                    Err(e) => Err(e),
+                });
+            }
+            "getOrElse" | "orElse" => {
+                let base = self.eval_provider_call_expr(object)?;
+                return Some(match base {
+                    Ok(Some(v)) => Ok(Some(v)),
+                    Ok(None) => match args.first() {
+                        Some(default) => self.eval(default).map(Some),
+                        None => Ok(None),
+                    },
+                    Err(e) => Err(e),
+                });
+            }
+            "getOrNull" | "orNull" | "get" => {
+                let base = self.eval_provider_call_expr(object)?;
+                return Some(base);
+            }
+            _ => {}
+        }
+        if let Some(path) = callee.static_path() {
+            let joined = path.join(".");
+            if joined == "providers.gradleProperty" || joined == "project.providers.gradleProperty"
+            {
+                let values = match self.eval_args(args) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(e)),
+                };
+                let key = values.first().map(|v| v.stringify()).unwrap_or_default();
+                let present = self.property_value(&key).filter(|v| !v.is_null());
+                return Some(Ok(present));
+            }
+        }
+        None
+    }
+
+    fn eval_provider_call_expr(&mut self, expr: &Expr) -> Option<Result<Option<Value>>> {
+        let Expr::Call {
+            callee,
+            args,
+            block,
+        } = expr
+        else {
+            return None;
+        };
+        if let Expr::Member { name, .. } = callee.as_ref() {
+            if matches!(
+                name.as_str(),
+                "map" | "getOrElse" | "orElse" | "getOrNull" | "orNull" | "get"
+            ) {
+                return self.eval_provider_call(callee, args, block.as_ref());
+            }
+        }
+        if let Some(path) = callee.static_path() {
+            let joined = path.join(".");
+            if joined == "providers.gradleProperty" || joined == "project.providers.gradleProperty"
+            {
+                let values = match self.eval_args(args) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(e)),
+                };
+                let key = values.first().map(|v| v.stringify()).unwrap_or_default();
+                let present = self.property_value(&key).filter(|v| !v.is_null());
+                return Some(Ok(present));
+            }
+        }
+        None
+    }
+
+    fn eval_closure_with_arg(&mut self, block: &Block, arg: Value) -> Result<Value> {
+        let previous = self.locals.clone();
+        self.locals.insert("it".to_string(), arg);
+        let result = (|| -> Result<Value> {
+            let mut result = Value::Null;
+            for stmt in &block.stmts {
+                match stmt {
+                    Stmt::Expr(expr) => result = self.eval(expr)?,
+                    Stmt::Assign { target, value, .. } => {
+                        let value = self.eval(value)?;
+                        if let Some(path) = target.static_path() {
+                            if path.len() == 1 {
+                                self.locals.insert(path[0].clone(), value.clone());
+                            }
+                        }
+                        result = value;
+                    }
+                    _ => {}
+                }
+            }
+            Ok(result)
+        })();
+        self.locals = previous;
+        result
+    }
+
     fn eval_call(&mut self, callee: &Expr, args: &[Expr], block: Option<&Block>) -> Result<Value> {
         // Any expression's `.toString()` behaves like Groovy/Kotlin.
         if let Expr::Member { object, name } = callee {
             if name == "toString" {
                 let value = self.eval(object)?;
                 return Ok(Value::Str(value.stringify()));
+            }
+        }
+        // Provider chains such as
+        // providers.gradleProperty('autoTest').map { it.toBoolean() }.getOrElse(false)
+        if let Some(result) = self.eval_provider_call(callee, args, block) {
+            return match result {
+                Ok(Some(v)) => Ok(v),
+                Ok(None) => Ok(Value::Null),
+                Err(e) => Err(e),
+            };
+        }
+        // Common String methods used in build scripts.
+        if let Expr::Member { object, name } = callee {
+            match name.as_str() {
+                "toLowerCase" | "toUpperCase" | "trim" | "contains" | "startsWith" | "endsWith"
+                | "equals" | "equalsIgnoreCase" | "toBoolean" | "toInteger" | "toInt"
+                | "toLong" => {
+                    let value = self.eval(object)?;
+                    let text = value.stringify();
+                    let result = match name.as_str() {
+                        "toLowerCase" => Value::Str(text.to_lowercase()),
+                        "toUpperCase" => Value::Str(text.to_uppercase()),
+                        "trim" => Value::Str(text.trim().to_string()),
+                        "contains" | "startsWith" | "endsWith" | "equals" | "equalsIgnoreCase" => {
+                            let other = match args.first() {
+                                Some(arg) => self.eval(arg)?.stringify(),
+                                None => String::new(),
+                            };
+                            let answer = match name.as_str() {
+                                "contains" => text.contains(&other),
+                                "startsWith" => text.starts_with(&other),
+                                "endsWith" => text.ends_with(&other),
+                                "equals" => text == other,
+                                "equalsIgnoreCase" => text.eq_ignore_ascii_case(&other),
+                                _ => false,
+                            };
+                            Value::Bool(answer)
+                        }
+                        "toBoolean" => Value::Bool(value.as_bool().unwrap_or(false)),
+                        "toInteger" | "toInt" | "toLong" => Value::Num(
+                            text.trim()
+                                .parse::<i64>()
+                                .unwrap_or_else(|_| value.as_num().unwrap_or(0)),
+                        ),
+                        _ => Value::Null,
+                    };
+                    return Ok(result);
+                }
+                _ => {}
             }
         }
         // providers.gradleProperty("x").getOrElse(default)
@@ -881,9 +1050,7 @@ impl<'a> EvalCtx<'a> {
                     let values = self.eval_args(args)?;
                     let key = values.first().map(|v| v.stringify()).unwrap_or_default();
                     return Ok(self
-                        .system_props
-                        .get(&key)
-                        .cloned()
+                        .system_property(&key)
                         .map(Value::Str)
                         .unwrap_or(Value::Null));
                 }
@@ -913,6 +1080,34 @@ impl<'a> EvalCtx<'a> {
         // A call on a map or file collection is not supported; keep it
         // symbolic so harmless chained calls can be ignored by the loader.
         Ok(Value::Unknown(label))
+    }
+
+    fn system_property(&self, key: &str) -> Option<String> {
+        if let Some(value) = self.system_props.get(key) {
+            return Some(value.clone());
+        }
+        match key {
+            "os.name" => Some(
+                match std::env::consts::OS {
+                    "linux" => "Linux",
+                    "macos" => "Mac OS X",
+                    "windows" => "Windows",
+                    other => other,
+                }
+                .to_string(),
+            ),
+            "os.arch" => Some(std::env::consts::ARCH.to_string()),
+            "os.version" => Some(std::env::consts::OS.to_string()),
+            "file.separator" => Some(std::path::MAIN_SEPARATOR.to_string()),
+            "path.separator" => Some(if cfg!(windows) { ";" } else { ":" }.to_string()),
+            "line.separator" => Some("\n".to_string()),
+            "user.dir" => std::env::current_dir()
+                .ok()
+                .map(|p| p.to_string_lossy().to_string()),
+            "user.home" => std::env::var("HOME").ok(),
+            "user.name" => std::env::var("USER").ok(),
+            _ => None,
+        }
     }
 
     pub fn abs_path_str(&self, raw: &str) -> PathBuf {

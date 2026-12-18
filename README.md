@@ -112,7 +112,7 @@ glasew -p /path/to/gradle-project migrate --replace-gradlew
 | `classes` / `testClasses` | 生命周期聚合任务 |
 | `jar` | 纯 Rust 写 ZIP/JAR，支持 `manifest { attributes ... }`、`archiveBaseName`、`archiveVersion`、`archiveFileName`、`destinationDirectory`、`from(...) { rename ... }`、`include` / `exclude`、`duplicatesStrategy = DuplicatesStrategy.EXCLUDE`；Fabric Loom 下自动把 `include(...)` 配置的 jar 嵌入 `META-INF/jars/` |
 | `sourcesJar` | `java { withSourcesJar() }` 时自动启用并加入 `assemble`；支持 `tasks.named('sourcesJar') { dependsOn ...; exclude ... }` |
-| 自定义 `Copy` / `Zip` 任务 | `tasks.register('name', Copy|Zip) { ... }`，支持 `from`、`into`、`zipTree`、`configurations.X.collect { zipTree(it) }`、`include` / `exclude`、`eachFile` 路径重写、`rename`、`expand`、`dependsOn`、`duplicatesStrategy`、`destinationDirectory`、`archiveBaseName/Version/Classifier/Extension/FileName` |
+| 自定义 `Copy` / `Zip` / `Exec` 任务 | `tasks.register('name', Copy|Zip|Exec) { ... }`；Copy/Zip 支持 `from`、`into`、`zipTree`、`configurations.X.collect { zipTree(it) }`、`include` / `exclude`、`eachFile` 路径重写、`rename`、`expand`、`dependsOn`、`duplicatesStrategy`、`destinationDirectory`、`archiveBaseName/Version/Classifier/Extension/FileName`；Exec 支持 `commandLine`、`executable`、`args`、`workingDir`、`onlyIf` |
 | `test` | JUnit Platform（5.x / 6.x Console Standalone）与 JUnit 4；支持 `--tests` 过滤、`systemProperty`、`environment`、`jvmArgs` |
 | `run` | 运行 `application` 插件配置的 `mainClass`，`--args="..."` 传参 |
 | `runClient` / `runServer` | Fabric Loom 运行任务：自举/复用 Minecraft、Fabric Loader、natives 与 assets，支持 `loom { runs { ... } }` 自定义 run 配置（`runDir`、`vmArgs`、`programArgs`、`environment`） |
@@ -153,9 +153,9 @@ Java 编译始终由 JDK 的 `javac` 完成（与 Gradle 本身一致）；脚�
 
 ---
 
-## 自定义 Copy / Zip 任务与占位符替换
+## 自定义 Copy / Zip / Exec 任务与占位符替换
 
-glasew 支持 Gradle 构建脚本中常见的自定义 Copy / Zip 任务写法，例如：
+glasew 支持 Gradle 构建脚本中常见的自定义 Copy / Zip / Exec 任务写法，例如：
 
 ```groovy
 def generated = layout.buildDirectory.dir('generated/native-resources')
@@ -199,6 +199,25 @@ tasks.register('bundle', Zip) {
 - `rename { 'NEW_NAME' }` 与 `rename('pattern', 'replacement')`；
 - `duplicatesStrategy = DuplicatesStrategy.EXCLUDE`（先出现者胜出）；默认同名后者覆盖；
 - 任务名、描述、分组会出现在 `glasew tasks` 中，可像内置任务一样用 `glasew <task>`、`-x` 排除或 `:project:task` 指定。
+
+`Exec` 自定义任务会启动本机进程，常用写法：
+
+```groovy
+def skipRust = providers.gradleProperty('skipRust').map { it.toBoolean() }.getOrElse(false)
+
+tasks.register('buildRust', Exec) {
+    group = 'build'
+    description = 'Builds the Rust native library.'
+    workingDir = layout.projectDirectory.dir('native')
+    commandLine 'cargo', 'build', '--release', '-p', 'crythst-boost-jni'
+    onlyIf { !skipRust }
+}
+```
+
+- `commandLine 'exe', 'arg1', ...` 或 `executable` + `args` 指定命令；
+- `workingDir` 指定工作目录，输出直接继承到当前终端；
+- `onlyIf { ... }` 为 false 时任务显示 `SKIPPED` 且不执行；
+- 支持 `providers.gradleProperty(...).map { ... }.getOrElse(...)`、`System.getProperty(...)` 以及常用字符串方法（`toLowerCase` / `toUpperCase` / `contains` / `startsWith` / `endsWith` / `toBoolean` / `toInteger` 等）。
 
 `processResources` 占位符替换：
 
@@ -522,8 +541,8 @@ glasew 有意保持小而专注，以下内容**不在当前范围内**，遇到
 
 - 不编译 Kotlin / Scala / Groovy / Android 源码；应用 `kotlin`、`scala`、`groovy`、`war`、`com.android.*`
   插件会直接报错；未知第三方插件给出警告并忽略；
-- 不支持自定义 Gradle 插件；自定义任务仅支持 `Copy` / `Zip` 的声明式子集（见上文），`doLast`、`doFirst`、
-  `Copy` 之外的任意任务类型、`for`/`while` 等通用脚本控制流、`buildscript` 类路径依赖不支持；
+- 不支持自定义 Gradle 插件；自定义任务仅支持 `Copy` / `Zip` / `Exec` 的声明式子集（见上文），`doLast`、`doFirst`、
+  其他自定义任务类型、`for`/`while` 等通用脚本控制流、`buildscript` 类路径依赖不支持；
   `if`/`else` 仅用于条件配置/条件依赖；
 - 闭包字面量只对已识别的模式求值（`zipTree`、`configurations.X.collect`、`eachFile` 路径改写、`rename`、
   `expand` 等），任意 Groovy/Kotlin 闭包代码不会执行；
@@ -567,7 +586,7 @@ src/
 ├── javac_daemon.rs  持久化 javac 编译守护进程（含 javac_helper/GlasewJavacServer.java）
 ├── loom.rs          Fabric Loom 自举（Minecraft/Fabric Meta/natives/assets）与缓存
 ├── migrate.rs       Gradle 自动迁移：兼容性分析、glasew.toml、glasew wrapper、可选替换 gradlew
-├── tasks.rs         compile / resources / jar / sourcesJar / test / run / clean、自定义 Copy/Zip、占位符与指纹
+├── tasks.rs         compile / resources / jar / sourcesJar / test / run / clean、自定义 Copy/Zip/Exec、占位符与指纹
 ├── engine.rs        任务图、命令行顺序、并行调度
 └── util.rs          哈希、glob、原子写、硬链接、并行 map、日志
 tests/integration.rs 端到端测试
@@ -607,6 +626,12 @@ cargo test
   - Loom 任务 `runClient` / `runServer` / `downloadAssets` / `genSources` / `remapJar` / `devJar` 及 `--args` 可用；
   - `devJar`、`sourcesJar`、自定义 Copy 任务、`jar { from(...) }` / `include` 嵌入、`processResources` 占位符替换、
     Loom manifest/`fabric.mod.json`/嵌入 jar 元数据均验证通过；mappings/重映射按要求跳过。
+- Fabric Loom 工程 Crythst-quasar / Crythst-boost（副本中验证）：
+  - `Crythst-quasar`：`if (!file(crythstJar).isFile()) { throw new GradleException(...) }` 条件检查与
+    `-Pcrythst_jar=...` 覆盖生效；`clean test --offline` 通过 858 个测试；
+  - `Crythst-boost`：自定义 `Exec` 任务 `buildRust`、`onlyIf { !skipRust }`、Copy 任务
+    `collectNativeLibraries` 与 `processResources` 依赖链路生效；`clean build --offline` 通过并生成包含
+    `native/linux/x86_64/libcrythst_boost.so` 与 Android 预编译库的 jar。
 
 ---
 

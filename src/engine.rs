@@ -39,6 +39,7 @@ pub struct RunSummary {
     pub executed: usize,
     pub up_to_date: usize,
     pub no_source: usize,
+    pub skipped: usize,
 }
 
 pub fn run(build: &Build, opts: &Options) -> Result<RunSummary> {
@@ -504,6 +505,7 @@ fn print_execution(id: &TaskId, outcome: &Result<TaskExecution>, streamed: bool)
                 TaskStatus::Executed | TaskStatus::Lifecycle => println!("> Task {}", path),
                 TaskStatus::UpToDate => println!("> Task {} UP-TO-DATE", path),
                 TaskStatus::NoSource => println!("> Task {} NO-SOURCE", path),
+                TaskStatus::Skipped => println!("> Task {} SKIPPED", path),
             }
             if !exec.output.is_empty() {
                 print!("{}", exec.output);
@@ -596,6 +598,7 @@ fn execute_graph(
                             TaskStatus::Executed => summary.executed += 1,
                             TaskStatus::UpToDate => summary.up_to_date += 1,
                             TaskStatus::NoSource => summary.no_source += 1,
+                            TaskStatus::Skipped => summary.skipped += 1,
                             TaskStatus::Lifecycle => {}
                         }
                     }
@@ -723,6 +726,7 @@ fn task_rows(project: &Project) -> Vec<(String, u32, String)> {
         let default_desc = match task.kind {
             crate::model::CustomTaskKind::Copy => "Custom Copy task.",
             crate::model::CustomTaskKind::Zip => "Custom Zip task.",
+            crate::model::CustomTaskKind::Exec => "Custom Exec task.",
         };
         rows.push((
             name.clone(),
