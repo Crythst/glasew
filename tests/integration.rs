@@ -677,3 +677,46 @@ tasks.register('fatJar', ShadowJar) {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn groovy_regex_file_text_and_indexing() {
+    let root = temp_dir("regex-text");
+    let project = root.join("regex-demo");
+    let cache = root.join("cache");
+    fs::create_dir_all(&project).unwrap();
+    write(
+        &project.join("settings.gradle"),
+        "rootProject.name = 'regex-demo'\n",
+    );
+    write(
+        &project.join("VERSION.txt"),
+        "package x;\npublic class VERSION { public static final String VERSION = \"4.5.6\"; }\n",
+    );
+    write(
+        &project.join("build.gradle"),
+        r#"
+plugins { id 'java' }
+
+def source = rootProject.file('VERSION.txt').text
+version = (source =~ /\s+VERSION\s*=\s*"(.*)";/)[0][1]
+
+processResources {
+    filesMatching('version.txt') {
+        expand 'version': project.version
+    }
+}
+"#,
+    );
+    write(
+        &project.join("src/main/resources/version.txt"),
+        "v=${version}\n",
+    );
+
+    let out = run(&project, &cache, &["processResources"]);
+    let out_text = text(&out);
+    assert!(out.status.success(), "{}", out_text);
+    let result = fs::read_to_string(project.join("build/resources/main/version.txt")).unwrap();
+    assert_eq!(result, "v=4.5.6\n");
+
+    let _ = fs::remove_dir_all(&root);
+}

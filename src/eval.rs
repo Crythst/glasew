@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 pub enum Value {
     Null,
     Bool(bool),
+    Regex(String),
+    Match(Vec<String>),
     Num(i64),
     Str(String),
     List(Vec<Value>),
@@ -57,6 +59,8 @@ impl Value {
         match self {
             Value::Null => String::new(),
             Value::Bool(b) => b.to_string(),
+            Value::Regex(pattern) => format!("/{}/", pattern),
+            Value::Match(groups) => groups.join(""),
             Value::Num(n) => n.to_string(),
             Value::Str(s) => s.clone(),
             Value::File(p) => p.to_string_lossy().to_string(),
@@ -197,6 +201,7 @@ impl<'a> EvalCtx<'a> {
                     Ok(Value::Unknown(raw.clone()))
                 }
             }
+            Expr::Regex(pattern) => Ok(Value::Regex(pattern.clone())),
             Expr::Bool(b) => Ok(Value::Bool(*b)),
             Expr::Null => Ok(Value::Null),
             Expr::List(items) => {
@@ -223,16 +228,33 @@ impl<'a> EvalCtx<'a> {
                     }
                     return Ok(Value::Unknown(path.join(".")));
                 }
-                let (object, member) = match expr {
-                    Expr::Member { object, name } => (object, name.clone()),
+                match expr {
+                    Expr::Member { object, name } => {
+                        let base = self.eval(object)?;
+                        if name == "text" {
+                            if let Value::File(path) = &base {
+                                let text = std::fs::read_to_string(path).with_context(|| {
+                                    format!("failed to read {}", path.display())
+                                })?;
+                                return Ok(Value::Str(text));
+                            }
+                            if let Value::Str(raw) | Value::Unknown(raw) = &base {
+                                let path = self.abs_path_str(raw);
+                                let text = std::fs::read_to_string(&path).with_context(|| {
+                                    format!("failed to read {}", path.display())
+                                })?;
+                                return Ok(Value::Str(text));
+                            }
+                        }
+                        Ok(lookup_member(base, name))
+                    }
                     Expr::Index { object, index } => {
                         let idx = self.eval(index)?;
-                        (object, idx.stringify())
+                        let base = self.eval(object)?;
+                        Ok(index_value(base, &idx))
                     }
                     _ => unreachable!(),
-                };
-                let base = self.eval(object)?;
-                Ok(lookup_member(base, &member))
+                }
             }
             Expr::Call {
                 callee,
@@ -302,6 +324,34 @@ impl<'a> EvalCtx<'a> {
         let l = self.eval(left)?;
         let r = self.eval(right)?;
         match op {
+            "=~" | "==~" | "!~" => {
+                let text = l.stringify();
+                let pattern = match &r {
+                    Value::Regex(p) => p.clone(),
+                    other => other.stringify(),
+                };
+                let re = regex::Regex::new(&pattern)
+                    .with_context(|| format!("invalid regex /{}/", pattern))?;
+                if op == "==~" {
+                    let full = re
+                        .find(&text)
+                        .map(|m| m.start() == 0 && m.end() == text.len())
+                        .unwrap_or(false);
+                    return Ok(Value::Bool(full));
+                }
+                let matched = re.is_match(&text);
+                if op == "!~" {
+                    return Ok(Value::Bool(!matched));
+                }
+                return Ok(match re.captures(&text) {
+                    Some(caps) => Value::Match(
+                        caps.iter()
+                            .map(|m| m.map(|m| m.as_str().to_string()).unwrap_or_default())
+                            .collect(),
+                    ),
+                    None => Value::Null,
+                });
+            }
             "+" => match (&l, &r) {
                 (Value::Num(a), Value::Num(b)) => Ok(Value::Num(a + b)),
                 (Value::List(a), Value::List(b)) => {
@@ -983,9 +1033,16 @@ impl<'a> EvalCtx<'a> {
                     let s = values.first().map(|v| v.stringify()).unwrap_or_default();
                     return Ok(Value::Str(s));
                 }
-                "file" => {
+                "file" | "rootProject.file" | "project.file" => {
                     let values = self.eval_args(args)?;
                     let s = values.first().map(|v| v.stringify()).unwrap_or_default();
+                    if joined == "rootProject.file" {
+                        let raw = Path::new(s.trim());
+                        if raw.is_absolute() {
+                            return Ok(Value::File(raw.to_path_buf()));
+                        }
+                        return Ok(Value::File(self.root_dir().join(raw)));
+                    }
                     return Ok(Value::File(self.abs_path_str(&s)));
                 }
                 "files" => {
@@ -1042,6 +1099,11 @@ impl<'a> EvalCtx<'a> {
                     return Ok(Value::Num(major));
                 }
                 "System.getenv" => {
+                    if args.is_empty() {
+                        return Ok(Value::Map(
+                            std::env::vars().map(|(k, v)| (k, Value::Str(v))).collect(),
+                        ));
+                    }
                     let values = self.eval_args(args)?;
                     let key = values.first().map(|v| v.stringify()).unwrap_or_default();
                     return Ok(std::env::var(&key).map(Value::Str).unwrap_or(Value::Null));
@@ -1080,6 +1142,20 @@ impl<'a> EvalCtx<'a> {
         // A call on a map or file collection is not supported; keep it
         // symbolic so harmless chained calls can be ignored by the loader.
         Ok(Value::Unknown(label))
+    }
+
+    fn root_dir(&self) -> PathBuf {
+        let mut dir = self.project.dir.as_path();
+        loop {
+            if dir.join("settings.gradle").is_file() || dir.join("settings.gradle.kts").is_file() {
+                return dir.to_path_buf();
+            }
+            match dir.parent() {
+                Some(parent) => dir = parent,
+                None => break,
+            }
+        }
+        self.project.dir.clone()
     }
 
     fn system_property(&self, key: &str) -> Option<String> {
@@ -1250,6 +1326,57 @@ pub fn flatten_strings(value: Value, out: &mut Vec<String>) {
     }
 }
 
+fn index_value(base: Value, idx: &Value) -> Value {
+    match base {
+        Value::List(items) => {
+            let Some(n) = idx.as_num() else {
+                return Value::Null;
+            };
+            if n >= 0 {
+                items.get(n as usize).cloned().unwrap_or(Value::Null)
+            } else {
+                let pos = items.len() as i64 + n;
+                if pos >= 0 {
+                    items.get(pos as usize).cloned().unwrap_or(Value::Null)
+                } else {
+                    Value::Null
+                }
+            }
+        }
+        Value::Match(groups) => {
+            let n = idx.as_num().unwrap_or(-1);
+            if n == 0 {
+                Value::List(groups.into_iter().map(Value::Str).collect())
+            } else {
+                Value::Null
+            }
+        }
+        Value::Map(items) => {
+            let key = idx.stringify();
+            items
+                .into_iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| v)
+                .unwrap_or(Value::Null)
+        }
+        Value::Files(items) => {
+            let Some(n) = idx.as_num() else {
+                return Value::Null;
+            };
+            if n >= 0 {
+                items
+                    .get(n as usize)
+                    .cloned()
+                    .map(Value::File)
+                    .unwrap_or(Value::Null)
+            } else {
+                Value::Null
+            }
+        }
+        _ => Value::Null,
+    }
+}
+
 fn lookup_member(base: Value, member: &str) -> Value {
     match base {
         Value::Map(items) => items
@@ -1268,6 +1395,7 @@ fn lookup_member(base: Value, member: &str) -> Value {
             Value::Unknown(format!("{}.{}", root, member))
         }
         Value::Str(root) => Value::Unknown(format!("{}.{}", root, member)),
+        Value::Match(_) => index_value(base, &Value::Str(member.to_string())),
         _ => Value::Null,
     }
 }

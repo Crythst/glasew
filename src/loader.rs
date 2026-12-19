@@ -1945,7 +1945,7 @@ fn collect_dependency_entries(
         Value::Plugin { .. } => {
             bail!("a version catalog plugin alias cannot be used as a dependency");
         }
-        Value::Bool(_) | Value::Num(_) | Value::Unknown(_) => {
+        Value::Bool(_) | Value::Num(_) | Value::Unknown(_) | Value::Regex(_) | Value::Match(_) => {
             // An unresolved expression is usually an ignored Gradle feature;
             // fail loudly because silently dropping a dependency is dangerous.
             let s = value.stringify();
@@ -3476,6 +3476,24 @@ fn parse_custom_task_block(
                 let joined = path.join(".");
                 match joined.as_str() {
                     "from" => {
+                        if args.is_empty()
+                            && inner_block.is_some()
+                            && task.kind != CustomTaskKind::GradlePlugin
+                        {
+                            let inner = inner_block.as_ref().unwrap();
+                            if let Some(source) =
+                                analyze_closure_source(inner, &mut task.depends_on)
+                            {
+                                task.copy_spec.sources.push(CopySourceSpec {
+                                    source,
+                                    ..Default::default()
+                                });
+                                let mut includes = Vec::new();
+                                collect_matching_includes(inner, &mut includes);
+                                task.copy_spec.includes.extend(includes);
+                            }
+                            continue;
+                        }
                         if task.kind == CustomTaskKind::GradlePlugin {
                             let mut paths = Vec::new();
                             for arg in args {
@@ -4062,6 +4080,37 @@ fn resolve_copy_path(project: &Project, raw: &str) -> PathBuf {
         path.to_path_buf()
     } else {
         project.abs_path(path)
+    }
+}
+
+fn collect_matching_includes(block: &Block, out: &mut Vec<String>) {
+    for stmt in &block.stmts {
+        let Stmt::Expr(Expr::Call {
+            callee,
+            block: Some(inner),
+            ..
+        }) = stmt
+        else {
+            continue;
+        };
+        if let Some(path) = callee.static_path() {
+            if path.last().map(|s| s == "matching").unwrap_or(false) {
+                for s in &inner.stmts {
+                    if let Stmt::Expr(Expr::Call { callee, args, .. }) = s {
+                        if let Some(p) = callee.static_path() {
+                            if p.last().map(|n| n == "include").unwrap_or(false) {
+                                for arg in args {
+                                    if let Expr::Str { value, .. } = arg {
+                                        out.push(value.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        collect_matching_includes(inner, out);
     }
 }
 

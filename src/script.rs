@@ -49,6 +49,7 @@ pub enum Expr {
         value: String,
         interpolate: bool,
     },
+    Regex(String),
     Num(String),
     Bool(bool),
     Null,
@@ -145,6 +146,7 @@ impl Expr {
 enum Tok {
     Ident(String),
     Str { value: String, interpolate: bool },
+    Regex(String),
     Num(String),
     Sym(String),
     Newline,
@@ -265,6 +267,19 @@ impl<'a> Lexer<'a> {
                 continue;
             }
             let line = self.line;
+            if ch == '/'
+                && matches!(
+                    tokens.last().map(|t| &t.tok),
+                    Some(Tok::Sym(op)) if op == "=~" || op == "!~" || op == "==~"
+                )
+            {
+                let pattern = self.lex_regex(line)?;
+                tokens.push(Token {
+                    tok: Tok::Regex(pattern),
+                    line,
+                });
+                continue;
+            }
             if ch == '\'' || ch == '"' {
                 let tok = self.lex_string(ch, line)?;
                 tokens.push(Token { tok, line });
@@ -321,8 +336,8 @@ impl<'a> Lexer<'a> {
                 continue;
             }
             let multi = [
-                "?:", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "->", "<<", "++",
-                "--", "::", "..",
+                "?:", "==~", "=~", "!~", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=",
+                "/=", "->", "<<", "++", "--", "::", "..", "*.",
             ];
             let mut matched = None;
             for op in multi {
@@ -354,6 +369,33 @@ impl<'a> Lexer<'a> {
             line: self.line,
         });
         Ok(tokens)
+    }
+
+    fn lex_regex(&mut self, start_line: usize) -> Result<String> {
+        self.bump(); // opening '/'
+        let mut out = String::new();
+        loop {
+            let Some(ch) = self.peek() else {
+                bail!("unterminated regex starting at line {}", start_line);
+            };
+            if ch == '\\' {
+                self.bump();
+                let Some(next) = self.peek() else {
+                    bail!("unterminated regex starting at line {}", start_line);
+                };
+                out.push('\\');
+                out.push(next);
+                self.bump();
+            } else if ch == '/' {
+                self.bump();
+                return Ok(out);
+            } else if ch == '\n' {
+                bail!("unterminated regex starting at line {}", start_line);
+            } else {
+                out.push(ch);
+                self.bump();
+            }
+        }
     }
 
     fn lex_string(&mut self, quote: char, start_line: usize) -> Result<Tok> {
@@ -669,6 +711,40 @@ impl Parser {
         if self.is_ident("if") && self.is_sym_at(1, "(") {
             return self.parse_if_stmt();
         }
+        // Groovy class declarations (for custom task types in applied
+        // scripts) are not executed by glasew; skip the whole declaration so
+        // the rest of the script remains parseable.
+        if self.is_ident("class")
+            || self.is_ident("interface")
+            || self.is_ident("enum")
+            || (self.is_ident("abstract")
+                && matches!(self.peek_n(1), Tok::Ident(name) if name == "class"))
+        {
+            while !self.is_sym("{") && !matches!(self.peek(), Tok::Eof) {
+                self.next();
+            }
+            if self.is_sym("{") {
+                let mut depth = 0usize;
+                while !matches!(self.peek(), Tok::Eof) {
+                    if self.is_sym("{") {
+                        depth += 1;
+                        self.next();
+                    } else if self.is_sym("}") {
+                        depth -= 1;
+                        self.next();
+                        if depth == 0 {
+                            break;
+                        }
+                    } else {
+                        self.next();
+                    }
+                }
+                if depth != 0 {
+                    bail!("unterminated class declaration near line {}", self.line());
+                }
+            }
+            return Ok(Stmt::Expr(Expr::Null));
+        }
         if self.is_ident("throw") {
             self.next();
             self.skip_newlines();
@@ -895,7 +971,13 @@ impl Parser {
     fn parse_equality(&mut self) -> Result<Expr> {
         let mut left = self.parse_additive()?;
         loop {
-            let op = if self.eat_sym("==") {
+            let op = if self.eat_sym("=~") {
+                "=~"
+            } else if self.eat_sym("==~") {
+                "==~"
+            } else if self.eat_sym("!~") {
+                "!~"
+            } else if self.eat_sym("==") {
                 "=="
             } else if self.eat_sym("!=") {
                 "!="
@@ -1031,7 +1113,7 @@ impl Parser {
     fn parse_postfix(&mut self) -> Result<Expr> {
         let mut expr = self.parse_primary()?;
         loop {
-            if self.eat_sym(".") {
+            if self.eat_sym(".") || self.eat_sym("*.") {
                 self.skip_newlines();
                 let line = self.line();
                 let name = match self.next() {
@@ -1199,6 +1281,7 @@ impl Parser {
         let line = self.line();
         match self.next() {
             Tok::Str { value, interpolate } => Ok(Expr::Str { value, interpolate }),
+            Tok::Regex(pattern) => Ok(Expr::Regex(pattern)),
             Tok::Num(raw) => Ok(Expr::Num(raw)),
             Tok::Ident(name) => match name.as_str() {
                 "true" => Ok(Expr::Bool(true)),
@@ -1381,6 +1464,7 @@ pub fn expr_label(expr: &Expr) -> String {
             format!("{} {} {}", expr_label(receiver), keyword, joined.join(","))
         }
         Expr::Str { value, .. } => format!("\"{}\"", value),
+        Expr::Regex(pattern) => format!("/{}/", pattern),
         Expr::Num(n) => n.clone(),
         Expr::Bool(b) => b.to_string(),
         Expr::Null => "null".into(),

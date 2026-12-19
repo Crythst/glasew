@@ -84,7 +84,8 @@ glasew -p /path/to/gradle-project migrate --replace-gradlew
 | 多工程 | `include`、嵌套路径、`project(':x').projectDir = file(...)`、`allprojects`、`subprojects`、`project(':x') {}` |
 | Settings 仓库 | `dependencyResolutionManagement { repositories { ... } }` 全局生效 |
 | 外部脚本 | `apply from: 'other.gradle'` / `apply(from = "other.gradle.kts")` |
-| 条件与闭包 | `if (...) { ... } else { ... }`（含 `dependencies` 内条件依赖）、闭包字面量 `{ ... }` / `{ a, b -> ... }` 可被解析并安全忽略、Groovy `as` 类型转换（如 `java_version as int`） |
+| 条件与闭包 | `if (...) { ... } else { ... }`（含 `dependencies` 内条件依赖）、闭包字面量 `{ ... }` / `{ a, b -> ... }` 可被解析并安全忽略、Groovy `as` 类型转换（如 `java_version as int`）、`apply from` 脚本中的 `class` 声明会被跳过而不阻断其余脚本 |
+| 脚本求值扩展 | `System.getenv()` / `System.getProperty(...)`、`rootProject.file(...).text`、Groovy 正则 `=~` / `==~` / `!~` 与匹配索引 `[0][1]`、`*.` 展开属性、常见字符串/Provider 链式调用 |
 | 属性与插值 | `gradle.properties`、`-Pkey=value`、`ORG_GRADLE_PROJECT_*`、`ext {}`、`rootProject.ext.x`、`"${version}"`、`$version`、`findProperty(...)`、`providers.gradleProperty(...).get()` |
 | 核心插件 | `java`、`java-library`、`application`、`base`；`maven-publish` / `idea` / `eclipse` 等无构建副作用的插件会被安全忽略；`net.fabricmc.fabric-loom` 提供实验性 Fabric Loom 兼容（见下文） |
 | 其他常用 DSL | `base { archivesName = ... }`、`configurations { ... }` 中声明的自定义配置依赖可被记录、`providers.gradleProperty(...).getOrElse(...)`、`file(...).isFile()` 等 |
