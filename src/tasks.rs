@@ -190,6 +190,9 @@ impl TaskKind {
         if matches!(self, TaskKind::SourcesJar) && !project.java.with_sources_jar {
             return false;
         }
+        if matches!(self, TaskKind::Jar) && !project.jar_enabled {
+            return false;
+        }
         true
     }
 
@@ -444,6 +447,26 @@ fn compile_task(env: &TaskEnv, test: bool) -> Result<TaskExecution> {
         args.push(extra.clone());
     }
 
+    let extra_sources: Vec<(String, Vec<PathBuf>, PathBuf)> = if test {
+        Vec::new()
+    } else {
+        project
+            .source_sets
+            .extra
+            .iter()
+            .filter_map(|(name, set)| {
+                let dirs: Vec<PathBuf> =
+                    set.java_dirs.iter().map(|d| project.abs_path(d)).collect();
+                let sources = collect_java_sources(&dirs);
+                if sources.is_empty() {
+                    None
+                } else {
+                    Some((name.clone(), sources, project.extra_classes_dir(name)))
+                }
+            })
+            .collect()
+    };
+
     // Fingerprint: sources (content), classpath, processor path, compiler
     // options, javac version and output directory.
     let mut parts = vec![
@@ -456,6 +479,17 @@ fn compile_task(env: &TaskEnv, test: bool) -> Result<TaskExecution> {
     for src in &sources {
         let rel = src.strip_prefix(&project.dir).unwrap_or(src);
         parts.push(format!("src:{}:{}", rel.display(), util::hash_file(src)?));
+    }
+    for (name, extra_srcs, _) in &extra_sources {
+        for src in extra_srcs {
+            let rel = src.strip_prefix(&project.dir).unwrap_or(src);
+            parts.push(format!(
+                "extra:{}:{}:{}",
+                name,
+                rel.display(),
+                util::hash_file(src)?
+            ));
+        }
     }
     for entry in &cp.entries {
         parts.push(format!(
@@ -498,7 +532,7 @@ fn compile_task(env: &TaskEnv, test: bool) -> Result<TaskExecution> {
     // Prefer the persistent in-process compiler daemon (keeps javac classes
     // and JIT code warm between invocations). Fall back to a fresh javac
     // process when the daemon is disabled or unavailable.
-    let (exit_code, combined, used_daemon) =
+    let (exit_code, mut combined, used_daemon) =
         match crate::javac_daemon::try_compile(&jdk, &args, &sources) {
             Some((code, output)) => (code, output, true),
             None => {
@@ -545,6 +579,87 @@ fn compile_task(env: &TaskEnv, test: bool) -> Result<TaskExecution> {
             exit_code,
             combined.trim_end()
         );
+    }
+
+    // Compile additional source sets (for example `java17` used for
+    // multi-release jars) after the main source set succeeds.
+    for (set_name, extra_srcs, out_dir) in &extra_sources {
+        if out_dir.exists() {
+            fs::remove_dir_all(out_dir)?;
+        }
+        fs::create_dir_all(out_dir)?;
+        let release = set_name
+            .chars()
+            .filter(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .parse::<u32>()
+            .unwrap_or(17);
+        let mut extra_args = vec![
+            "--release".to_string(),
+            release.to_string(),
+            "-encoding".to_string(),
+            encoding.clone(),
+            "-g".to_string(),
+            "-proc:none".to_string(),
+            "-d".to_string(),
+            out_dir.to_string_lossy().to_string(),
+        ];
+        let mut extra_cp: Vec<PathBuf> = vec![classes_dir.clone()];
+        for entry in &cp.entries {
+            if !extra_cp.contains(entry) {
+                extra_cp.push(entry.clone());
+            }
+        }
+        extra_args.push("-cp".into());
+        extra_args.push(join_paths(&extra_cp));
+        let (extra_exit, extra_combined, _) =
+            match crate::javac_daemon::try_compile(&jdk, &extra_args, extra_srcs) {
+                Some(result) => (result.0, result.1, true),
+                None => {
+                    let argfile = project
+                        .build_dir()
+                        .join("tmp")
+                        .join(format!("compile-{}", set_name))
+                        .join("javac.args");
+                    if let Some(parent) = argfile.parent() {
+                        fs::create_dir_all(parent)?;
+                    }
+                    let mut content = String::new();
+                    for arg in &extra_args {
+                        content.push_str(&quote_argfile_arg(arg));
+                        content.push('\n');
+                    }
+                    for src in extra_srcs {
+                        content.push_str(&quote_argfile_arg(&src.to_string_lossy()));
+                        content.push('\n');
+                    }
+                    fs::write(&argfile, content)?;
+                    let output = Command::new(&jdk.javac)
+                        .arg(format!("@{}", argfile.display()))
+                        .current_dir(&project.dir)
+                        .output()
+                        .with_context(|| {
+                            format!("failed to start javac at {}", jdk.javac.display())
+                        })?;
+                    (
+                        output.status.code().unwrap_or(-1),
+                        combine_output(&output.stdout, &output.stderr),
+                        false,
+                    )
+                }
+            };
+        if !extra_combined.trim().is_empty() {
+            combined.push_str(&extra_combined);
+        }
+        if extra_exit != 0 {
+            bail!(
+                "Execution failed for task 'compileJava' in project {}.\n> Compilation of source set '{}' failed (javac exit code {})\n{}",
+                project.path,
+                set_name,
+                extra_exit,
+                extra_combined.trim_end()
+            );
+        }
     }
 
     save_state(project, task_name, &fingerprint)?;
@@ -1273,6 +1388,23 @@ fn custom_task(env: &TaskEnv, name: &str) -> Result<TaskExecution> {
         }
         CustomTaskKind::Exec => exec_custom_task(env, name, task),
         CustomTaskKind::GradlePlugin => crate::gradle_bridge::run_plugin_task(env, name, task),
+        CustomTaskKind::Noop => Ok(TaskExecution::new(TaskStatus::Executed)),
+        CustomTaskKind::TextCopy => {
+            for (src, dst) in &task.gradle.text_copies {
+                if let Some(parent) = dst.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::copy(src, dst).with_context(|| {
+                    format!(
+                        "task '{}': failed to copy {} to {}",
+                        name,
+                        src.display(),
+                        dst.display()
+                    )
+                })?;
+            }
+            Ok(TaskExecution::new(TaskStatus::Executed))
+        }
     }
 }
 
@@ -1943,6 +2075,19 @@ fn junit_platform_version(modules: &BTreeMap<ModuleId, String>) -> String {
     "1.11.4".to_string()
 }
 
+fn console_supports_execute(version: &str) -> bool {
+    let mut parts = version.split('.');
+    let major = parts
+        .next()
+        .and_then(|p| p.parse::<u32>().ok())
+        .unwrap_or(0);
+    let minor = parts
+        .next()
+        .and_then(|p| p.parse::<u32>().ok())
+        .unwrap_or(0);
+    major >= 2 || (major == 1 && minor >= 10)
+}
+
 fn concise_test_output(output: &str, framework: &str) -> String {
     if framework == "junit-platform" {
         let mut lines = output.lines();
@@ -2143,7 +2288,9 @@ fn test_task(env: &TaskEnv) -> Result<TaskExecution> {
         command.arg("-cp");
         command.arg(join_paths(&classpath));
         command.arg("org.junit.platform.console.ConsoleLauncher");
-        command.arg("execute");
+        if console_supports_execute(&console_version) {
+            command.arg("execute");
+        }
         command.arg(format!(
             "--scan-class-path={}",
             test_classes_dir.to_string_lossy()

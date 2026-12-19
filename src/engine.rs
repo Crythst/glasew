@@ -402,7 +402,10 @@ fn compute_deps(
         }
         TaskKind::Assemble => {
             if project.is_java() {
-                let mut d = vec![me(TaskKind::Jar)];
+                let mut d = Vec::new();
+                if project.jar_enabled {
+                    d.push(me(TaskKind::Jar));
+                }
                 if project.java.with_sources_jar {
                     d.push(me(TaskKind::SourcesJar));
                 }
@@ -439,6 +442,14 @@ fn compute_deps(
             custom_dep_tasks(build, project_path, &custom.depends_on)?
         }
     };
+    let mut deps = deps;
+    if let Some(extra) = project.extra_task_deps.get(kind.name()) {
+        for id in custom_dep_tasks(build, project_path, extra)? {
+            if !deps.contains(&id) && id != TaskId::new(project_path, kind.clone()) {
+                deps.push(id);
+            }
+        }
+    }
     Ok(deps)
 }
 
@@ -753,6 +764,8 @@ fn task_rows(project: &Project) -> Vec<(String, u32, String)> {
             crate::model::CustomTaskKind::Zip => "Custom Zip task.",
             crate::model::CustomTaskKind::Exec => "Custom Exec task.",
             crate::model::CustomTaskKind::GradlePlugin => "Gradle plugin task.",
+            crate::model::CustomTaskKind::TextCopy => "Copies generated files.",
+            crate::model::CustomTaskKind::Noop => "Gradle lifecycle task.",
         };
         rows.push((
             name.clone(),

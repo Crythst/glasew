@@ -1076,6 +1076,15 @@ impl<'a> EvalCtx<'a> {
                     let raw = project_path.or(path_value).unwrap_or_else(|| ":".into());
                     return Ok(Value::ProjectRef(normalize_project_path(&raw)));
                 }
+                "base.archivesName.get" | "project.base.archivesName.get" => {
+                    let name = self
+                        .project
+                        .jar
+                        .base_name
+                        .clone()
+                        .unwrap_or_else(|| self.project.name.clone());
+                    return Ok(Value::Str(name));
+                }
                 "JavaLanguageVersion.of" => {
                     let values = self.eval_args(args)?;
                     let n = values.first().and_then(|v| v.as_num()).unwrap_or(0);

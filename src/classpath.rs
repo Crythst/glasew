@@ -724,8 +724,21 @@ fn collect_from_project(
     configs: &[&str],
     usage: Usage,
 ) -> Result<()> {
+    let mut expanded: Vec<String> = configs.iter().map(|s| s.to_string()).collect();
+    let mut idx = 0usize;
+    while idx < expanded.len() {
+        let name = expanded[idx].clone();
+        idx += 1;
+        if let Some(parents) = project.configuration_extends.get(&name) {
+            for parent in parents {
+                if !expanded.iter().any(|c| c == parent) {
+                    expanded.push(parent.clone());
+                }
+            }
+        }
+    }
     for entry in &project.dependencies {
-        if !configs.contains(&entry.config.as_str()) {
+        if !expanded.iter().any(|c| c == &entry.config) {
             continue;
         }
         collect_entry(build, state, project, entry, usage)?;
@@ -741,6 +754,36 @@ fn collect_from_project(
     Ok(())
 }
 
+fn inferred_module_version(owner: &Project, module: &ModuleId) -> Option<String> {
+    if module.group == "org.junit.platform" && module.name == "junit-platform-launcher" {
+        for dep in &owner.dependencies {
+            if let DepKind::Module(coord) = &dep.kind {
+                let Some(version) = coord.version.as_deref() else {
+                    continue;
+                };
+                if coord.module.group == "org.junit.platform"
+                    && coord.module.name == "junit-platform-engine"
+                {
+                    return Some(version.to_string());
+                }
+                if coord.module.group == "org.junit.jupiter"
+                    && (coord.module.name == "junit-jupiter"
+                        || coord.module.name == "junit-jupiter-engine"
+                        || coord.module.name == "junit-jupiter-api")
+                {
+                    if let Some(rest) = version.strip_prefix("5.") {
+                        return Some(format!("1.{}", rest));
+                    }
+                    if let Some(rest) = version.strip_prefix("6.") {
+                        return Some(format!("6.{}", rest));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 fn collect_entry(
     build: &Build,
     state: &mut BuilderState,
@@ -750,6 +793,13 @@ fn collect_entry(
 ) -> Result<()> {
     match &entry.kind {
         DepKind::Module(coord) => {
+            let mut coord = coord.clone();
+            if coord.version.is_none() {
+                if let Some(inferred) = inferred_module_version(owner, &coord.module) {
+                    coord.version = Some(inferred);
+                }
+            }
+            let coord = &coord;
             // Fabric Loader is published with a bare POM and is supplied by
             // the Loom compatibility layer (loader jar + companions). Skipping
             // it here avoids requiring a fabric-loader POM in offline mode.
@@ -765,10 +815,16 @@ fn collect_entry(
                     enforced: entry.enforced_platform,
                 });
             } else {
+                let transitive = entry.transitive
+                    && owner
+                        .configuration_transitive
+                        .get(&entry.config)
+                        .copied()
+                        .unwrap_or(true);
                 state.roots.push(ResolveRoot {
                     coord: coord.clone(),
                     exclusions: entry.exclusions.clone(),
-                    transitive: entry.transitive,
+                    transitive,
                 });
             }
         }

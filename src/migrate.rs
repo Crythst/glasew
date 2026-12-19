@@ -350,6 +350,8 @@ fn analyze_build(build: &Build, report: &mut MigrationReport) {
                 crate::model::CustomTaskKind::Zip => "Zip",
                 crate::model::CustomTaskKind::Exec => "Exec",
                 crate::model::CustomTaskKind::GradlePlugin => "GradlePlugin",
+                crate::model::CustomTaskKind::TextCopy => "TextCopy",
+                crate::model::CustomTaskKind::Noop => "Noop",
             };
             report
                 .custom_tasks

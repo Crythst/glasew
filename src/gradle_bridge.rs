@@ -1,6 +1,7 @@
 //! Optional bridge to execute Gradle plugin tasks (ShadowJar, ProGuardTask)
 //! through the local Gradle distribution and plugin jars.
 
+use crate::classpath::CpKind;
 use crate::eval::parse_module_notation;
 use crate::jdk::{self, Jdk};
 use crate::maven::cache::Fetcher;
@@ -232,6 +233,60 @@ fn resolve_coordinate(env: &TaskEnv, project: &Project, notation: &str) -> Resul
     Ok(result.artifacts.into_iter().map(|a| a.path).collect())
 }
 
+fn cached_module_jars(group: &str, artifact: &str, version: Option<&str>) -> Vec<PathBuf> {
+    let root = util::gradle_user_home()
+        .join("caches/modules-2/files-2.1")
+        .join(group)
+        .join(artifact);
+    let version_dir = if let Some(version) = version {
+        let dir = root.join(version);
+        if dir.is_dir() {
+            Some(dir)
+        } else {
+            None
+        }
+    } else {
+        let Ok(entries) = fs::read_dir(&root) else {
+            return Vec::new();
+        };
+        let mut versions: Vec<String> = entries
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        versions.sort_by(|a, b| crate::maven::version::compare_versions(a, b));
+        versions.pop().map(|v| root.join(v))
+    };
+    let Some(version_dir) = version_dir else {
+        return Vec::new();
+    };
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("jar") {
+                out.push(path);
+            }
+        }
+    }
+    let mut jars = Vec::new();
+    walk(&version_dir, &mut jars);
+    jars.sort();
+    jars
+}
+
+fn resolve_loom_nest_fallback(version: &str) -> Vec<PathBuf> {
+    let mut jars = cached_module_jars("net.fabricmc", "fabric-loom", Some(version));
+    jars.extend(cached_module_jars("net.fabricmc", "tiny-remapper", None));
+    jars.extend(cached_module_jars("net.fabricmc", "mapping-io", None));
+    jars.extend(cached_module_jars("net.fabricmc", "class-tweaker", None));
+    jars
+}
+
 fn resolve_plugin_classpath(
     env: &TaskEnv,
     task: &CustomTask,
@@ -249,11 +304,53 @@ fn resolve_plugin_classpath(
                         project.path
                     )
                 })?;
-            let jars = resolve_coordinate(
+            let mut jars = resolve_coordinate(
                 env,
                 project,
                 &format!("com.gradleup.shadow:shadow-gradle-plugin:{}", version),
             )?;
+            if task.gradle.nest_archive {
+                let loom_version = project
+                    .plugin_versions
+                    .get("fabric-loom")
+                    .or_else(|| project.plugin_versions.get("net.fabricmc.fabric-loom"))
+                    .cloned();
+                if let Some(loom_version) = loom_version {
+                    let coord = format!("net.fabricmc:fabric-loom:{}", loom_version);
+                    match resolve_coordinate(env, project, &coord) {
+                        Ok(loom_jars) => {
+                            for jar in loom_jars {
+                                if !jars.contains(&jar) {
+                                    jars.push(jar);
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            let fallback = resolve_loom_nest_fallback(&loom_version);
+                            if fallback.is_empty() {
+                                util::warn(format!(
+                                    "failed to resolve Fabric Loom {} for JarNester: {}",
+                                    loom_version, err
+                                ));
+                            } else {
+                                util::info(format!(
+                                    "glasew: using cached Fabric Loom {} jars for JarNester",
+                                    loom_version
+                                ));
+                                for jar in fallback {
+                                    if !jars.contains(&jar) {
+                                        jars.push(jar);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    util::warn(
+                        "JarNester requested but no fabric-loom plugin version was declared",
+                    );
+                }
+            }
             Ok((jars, vec!["com.gradleup.shadow".to_string()]))
         }
         "ProGuardTask" => {
@@ -262,8 +359,16 @@ fn resolve_plugin_classpath(
                     "ProGuardTask requires a buildscript classpath dependency such as 'com.guardsquare:proguard-gradle'"
                 );
             }
+            let mut deps: Vec<&String> = project
+                .buildscript_dependencies
+                .iter()
+                .filter(|d| d.to_ascii_lowercase().contains("proguard"))
+                .collect();
+            if deps.is_empty() {
+                deps = project.buildscript_dependencies.iter().collect();
+            }
             let mut jars = Vec::new();
-            for dep in &project.buildscript_dependencies {
+            for dep in deps {
                 jars.extend(resolve_coordinate(env, project, dep)?);
             }
             Ok((jars, Vec::new()))
@@ -340,10 +445,15 @@ pub fn run_plugin_task(env: &TaskEnv, name: &str, task: &CustomTask) -> Result<T
     }
     push_spec_line(&mut spec, "task_name", &[name]);
     push_spec_line(&mut spec, "task_type", &[&task.gradle.task_type]);
-    if let Some(v) = &task.zip.base_name {
-        push_spec_line(&mut spec, "archive_base_name", &[v]);
-    }
-    if let Some(v) = &task.zip.version {
+    let default_base = project
+        .jar
+        .base_name
+        .clone()
+        .unwrap_or_else(|| project.name.clone());
+    let base_name = task.zip.base_name.as_deref().unwrap_or(&default_base);
+    push_spec_line(&mut spec, "archive_base_name", &[base_name]);
+    let version = task.zip.version.clone().or_else(|| project.version.clone());
+    if let Some(v) = &version {
         push_spec_line(&mut spec, "archive_version", &[v]);
     }
     if let Some(v) = &task.zip.classifier {
@@ -355,10 +465,17 @@ pub fn run_plugin_task(env: &TaskEnv, name: &str, task: &CustomTask) -> Result<T
     if let Some(v) = &task.zip.archive_file_name {
         push_spec_line(&mut spec, "archive_file_name", &[v]);
     }
-    if let Some(v) = &task.zip.destination_dir {
-        let path = project.abs_path(v);
-        push_spec_line(&mut spec, "destination_dir", &[&path.to_string_lossy()]);
-    }
+    let destination = task
+        .zip
+        .destination_dir
+        .as_ref()
+        .map(|v| project.abs_path(v))
+        .unwrap_or_else(|| project.build_dir().join("libs"));
+    push_spec_line(
+        &mut spec,
+        "destination_dir",
+        &[&destination.to_string_lossy()],
+    );
     for (key, value) in &task.gradle.manifest {
         push_spec_line(&mut spec, "manifest", &[key, value]);
     }
@@ -394,6 +511,13 @@ pub fn run_plugin_task(env: &TaskEnv, name: &str, task: &CustomTask) -> Result<T
     }
     for path in &task.gradle.library_jars {
         push_spec_line(&mut spec, "library_jar", &[&path.to_string_lossy()]);
+    }
+    if let Some(project_path) = &task.gradle.library_project {
+        if let Ok(cp) = env.cp.resolve(env.build, project_path, CpKind::MainCompile) {
+            for path in &cp.entries {
+                push_spec_line(&mut spec, "library_jar", &[&path.to_string_lossy()]);
+            }
+        }
     }
     if task.gradle.nest_archive {
         for file in &nest_files {

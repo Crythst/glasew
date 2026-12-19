@@ -88,7 +88,7 @@ glasew -p /path/to/gradle-project migrate --replace-gradlew
 | 脚本求值扩展 | `System.getenv()` / `System.getProperty(...)`、`rootProject.file(...).text`、Groovy 正则 `=~` / `==~` / `!~` 与匹配索引 `[0][1]`、`*.` 展开属性、常见字符串/Provider 链式调用 |
 | 属性与插值 | `gradle.properties`、`-Pkey=value`、`ORG_GRADLE_PROJECT_*`、`ext {}`、`rootProject.ext.x`、`"${version}"`、`$version`、`findProperty(...)`、`providers.gradleProperty(...).get()` |
 | 核心插件 | `java`、`java-library`、`application`、`base`；`maven-publish` / `idea` / `eclipse` 等无构建副作用的插件会被安全忽略；`net.fabricmc.fabric-loom` 提供实验性 Fabric Loom 兼容（见下文） |
-| 其他常用 DSL | `base { archivesName = ... }`、`configurations { ... }` 中声明的自定义配置依赖可被记录、`providers.gradleProperty(...).getOrElse(...)`、`file(...).isFile()` 等 |
+| 其他常用 DSL | `base { archivesName = ... }`、`configurations { x { extendsFrom y; transitive = false } }` 配置继承与依赖、`sourceSets { java17 }` 等额外 source set（按 `src/<name>/java` 布局并随 `compileJava` 编译）、`providers.gradleProperty(...).getOrElse(...)`、`file(...).isFile()` 等 |
 
 ### 依赖与仓库
 
@@ -113,11 +113,11 @@ glasew -p /path/to/gradle-project migrate --replace-gradlew
 | `classes` / `testClasses` | 生命周期聚合任务 |
 | `jar` | 纯 Rust 写 ZIP/JAR，支持 `manifest { attributes ... }`、`archiveBaseName`、`archiveVersion`、`archiveFileName`、`destinationDirectory`、`from(...) { rename ... }`、`include` / `exclude`、`duplicatesStrategy = DuplicatesStrategy.EXCLUDE`；Fabric Loom 下自动把 `include(...)` 配置的 jar 嵌入 `META-INF/jars/` |
 | `sourcesJar` | `java { withSourcesJar() }` 时自动启用并加入 `assemble`；支持 `tasks.named('sourcesJar') { dependsOn ...; exclude ... }` |
-| 自定义 `Copy` / `Zip` / `Exec` / 插件任务 | `tasks.register('name', Copy|Zip|Exec|ShadowJar|ProGuardTask) { ... }`；Copy/Zip 支持 `from`、`into`、`zipTree`、`configurations.X.collect { zipTree(it) }`、`include` / `exclude`、`eachFile` 路径重写、`rename`、`expand`、`dependsOn`、`duplicatesStrategy`、`destinationDirectory`、`archiveBaseName/Version/Classifier/Extension/FileName`；Exec 支持 `commandLine`、`executable`、`args`、`workingDir`、`onlyIf`；`ShadowJar` / `ProGuardTask` 通过本地 Gradle 插件桥接执行（见下文） |
+| 自定义 `Copy` / `Zip` / `Jar` / `Exec` / 插件任务 | `tasks.register('name', Copy|Zip|Jar|Exec|ShadowJar|ProGuardTask) { ... }`；`Jar` 默认输出到 `build/libs`，无类型的 `tasks.register('name') { doLast { out.text = src.text } }` 文件复制任务也会执行；Copy/Zip 支持 `from`、`into`、`zipTree`、`configurations.X.collect { zipTree(it) }`、`include` / `exclude`、`eachFile` 路径重写、`rename`、`expand`、`dependsOn`、`duplicatesStrategy`、`destinationDirectory`、`archiveBaseName/Version/Classifier/Extension/FileName`；Exec 支持 `commandLine`、`executable`、`args`、`workingDir`、`onlyIf`；`ShadowJar` / `ProGuardTask` 通过本地 Gradle 插件桥接执行（见下文） |
 | `test` | JUnit Platform（5.x / 6.x Console Standalone）与 JUnit 4；支持 `--tests` 过滤、`systemProperty`、`environment`、`jvmArgs`；成功时默认只显示测试摘要，完整测试日志用 `--info` 或失败时自动输出 |
 | `run` | 运行 `application` 插件配置的 `mainClass`，`--args="..."` 传参 |
 | `runClient` / `runServer` | Fabric Loom 运行任务：自举/复用 Minecraft、Fabric Loader、natives 与 assets，支持 `loom { runs { ... } }` 自定义 run 配置（`runDir`、`vmArgs`、`programArgs`、`environment`） |
-| `assemble` / `check` / `build` | 与 Gradle 生命周期一致：`build = assemble + check`，`check` 运行测试 |
+| `assemble` / `check` / `build` | 与 Gradle 生命周期一致：`build = assemble + check`，`check` 运行测试；支持脚本追加 `build.dependsOn finalJar` 等任务依赖，以及 `jar { enabled = false }` |
 | `dependencies` | 输出依赖树，冲突显示 `g:a:旧 -> 新`，重复子树标记 `(*)`，支持 `--configuration` |
 | `tasks` / `projects` / `help` | 查看任务、工程和帮助 |
 
@@ -226,7 +226,7 @@ tasks.register('buildRust', Exec) {
 隔离加载本机 Gradle 发行版与插件 jar，通过 Gradle `ProjectBuilder` 创建真实插件任务并执行其 action。
 
 - 当前支持：
-  - `ShadowJar`：`from`、`include` / `exclude`、`manifest`、`relocate`、`configurations`、归档名/版本/classifier/扩展名/输出目录；
+  - `ShadowJar`（含 `doLast { JarNester.nestJars(...) }` 嵌套 jar 识别与 Loom 缓存回退）：`from`、`include` / `exclude`、`manifest`、`relocate`、`configurations`、归档名/版本/classifier/扩展名/输出目录；
   - `ProGuardTask`：`injars`、`outjars`、`configuration`、`libraryjars`；
   - `dependsOn` 与任务图协作（插件任务仍由 glasew 调度）。
 - 运行要求：

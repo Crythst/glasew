@@ -176,7 +176,7 @@ pub struct SourceSet {
 }
 
 impl SourceSet {
-    fn new(java: &str, resources: &str) -> Self {
+    pub fn new(java: &str, resources: &str) -> Self {
         Self {
             java_dirs: vec![PathBuf::from(java)],
             resource_dirs: vec![PathBuf::from(resources)],
@@ -190,6 +190,7 @@ impl SourceSet {
 pub struct SourceSets {
     pub main: SourceSet,
     pub test: SourceSet,
+    pub extra: BTreeMap<String, SourceSet>,
 }
 
 impl Default for SourceSets {
@@ -197,6 +198,7 @@ impl Default for SourceSets {
         Self {
             main: SourceSet::new("src/main/java", "src/main/resources"),
             test: SourceSet::new("src/test/java", "src/test/resources"),
+            extra: BTreeMap::new(),
         }
     }
 }
@@ -325,6 +327,8 @@ pub enum CustomTaskKind {
     Zip,
     Exec,
     GradlePlugin,
+    TextCopy,
+    Noop,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -338,8 +342,11 @@ pub struct GradleTaskOptions {
     pub proguard_outjars: Option<PathBuf>,
     pub proguard_configuration: Option<PathBuf>,
     pub library_jars: Vec<PathBuf>,
+    pub library_project: Option<String>,
+    pub library_configuration: Option<String>,
     pub nest_configurations: Vec<String>,
     pub nest_archive: bool,
+    pub text_copies: Vec<(PathBuf, PathBuf)>,
 }
 
 #[derive(Clone, Debug)]
@@ -463,6 +470,10 @@ pub struct Project {
     /// Version of the Fabric Loom plugin when `net.fabricmc.fabric-loom` is applied.
     pub loom_version: Option<String>,
     pub repositories: Vec<Repository>,
+    /// Custom configuration inheritance from `configurations { x { extendsFrom y } }`.
+    pub configuration_extends: BTreeMap<String, Vec<String>>,
+    /// `configurations { x { transitive = false } }`.
+    pub configuration_transitive: BTreeMap<String, bool>,
     pub source_sets: SourceSets,
     pub dependencies: Vec<DependencyEntry>,
     pub constraints: Vec<ConstraintEntry>,
@@ -471,6 +482,9 @@ pub struct Project {
     pub compile_test: CompileOptions,
     pub application: ApplicationOptions,
     pub jar: JarOptions,
+    pub jar_enabled: bool,
+    /// Extra `task.dependsOn(...)` relations added by build scripts.
+    pub extra_task_deps: BTreeMap<String, Vec<String>>,
     pub test: TestOptions,
     pub process_resources: ProcessResourcesOptions,
     pub sources_jar: SourcesJarOptions,
@@ -495,6 +509,8 @@ impl Project {
             buildscript_dependencies: Vec::new(),
             loom_version: None,
             repositories: Vec::new(),
+            configuration_extends: BTreeMap::new(),
+            configuration_transitive: BTreeMap::new(),
             source_sets: SourceSets::default(),
             dependencies: Vec::new(),
             constraints: Vec::new(),
@@ -503,6 +519,8 @@ impl Project {
             compile_test: CompileOptions::default(),
             application: ApplicationOptions::default(),
             jar: JarOptions::default(),
+            jar_enabled: true,
+            extra_task_deps: BTreeMap::new(),
             test: TestOptions::default(),
             process_resources: ProcessResourcesOptions::default(),
             sources_jar: SourcesJarOptions::default(),
@@ -548,6 +566,14 @@ impl Project {
         } else {
             self.build_dir().join("resources/main")
         }
+    }
+
+    pub fn extra_classes_dir(&self, name: &str) -> PathBuf {
+        self.build_dir().join("classes/java").join(name)
+    }
+
+    pub fn extra_resources_dir(&self, name: &str) -> PathBuf {
+        self.build_dir().join("resources").join(name)
     }
 
     pub fn state_dir(&self) -> PathBuf {
