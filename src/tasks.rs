@@ -1272,6 +1272,7 @@ fn custom_task(env: &TaskEnv, name: &str) -> Result<TaskExecution> {
             Ok(TaskExecution::new(TaskStatus::Executed))
         }
         CustomTaskKind::Exec => exec_custom_task(env, name, task),
+        CustomTaskKind::GradlePlugin => crate::gradle_bridge::run_plugin_task(env, name, task),
     }
 }
 

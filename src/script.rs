@@ -679,6 +679,12 @@ impl Parser {
         // treated as plain assignments to extra properties.
         if self.is_ident("def") || self.is_ident("val") || self.is_ident("var") {
             self.next();
+        } else if matches!(self.peek(), Tok::Ident(_))
+            && matches!(self.peek_n(1), Tok::Ident(_))
+            && self.is_sym_at(2, "=")
+        {
+            // Java-style local declaration: `File out = file('x')`.
+            self.next();
         }
         let lhs = self.parse_expr()?;
         let op = if self.is_sym("=") {

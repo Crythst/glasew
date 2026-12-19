@@ -98,15 +98,18 @@ fn render_bat_wrapper() -> String {
 fn bundle_binary(root: &Path, opts: &Options, report: &mut MigrationReport) -> Result<()> {
     let current = std::env::current_exe().context("could not locate current glasew executable")?;
     let current = fs::canonicalize(&current).unwrap_or(current);
-    let file_name = if cfg!(windows) { "glasew.exe" } else { "glasew" };
+    let file_name = if cfg!(windows) {
+        "glasew.exe"
+    } else {
+        "glasew"
+    };
     let dir = root.join("gradle").join("glasew");
     let target = dir.join(file_name);
     report.generated.push(display_relative(&target, root));
     if opts.migrate_dry_run {
         return Ok(());
     }
-    fs::create_dir_all(&dir)
-        .with_context(|| format!("failed to create {}", dir.display()))?;
+    fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
     fs::copy(&current, &target).with_context(|| {
         format!(
             "failed to copy {} to {}",
@@ -346,6 +349,7 @@ fn analyze_build(build: &Build, report: &mut MigrationReport) {
                 crate::model::CustomTaskKind::Copy => "Copy",
                 crate::model::CustomTaskKind::Zip => "Zip",
                 crate::model::CustomTaskKind::Exec => "Exec",
+                crate::model::CustomTaskKind::GradlePlugin => "GradlePlugin",
             };
             report
                 .custom_tasks

@@ -585,3 +585,95 @@ processResources {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn shadow_jar_plugin_bridge() {
+    // This test exercises the optional Gradle plugin bridge against the local
+    // Gradle distribution and cached Shadow plugin. Skip when they are absent.
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let has_gradle = home
+        .join(".gradle/wrapper/dists")
+        .read_dir()
+        .map(|mut dirs| dirs.any(|entry| entry.ok().map(|e| e.path().is_dir()).unwrap_or(false)))
+        .unwrap_or(false);
+    let has_shadow = home
+        .join(".gradle/caches/modules-2/files-2.1/com.gradleup.shadow/shadow-gradle-plugin/9.2.2")
+        .is_dir();
+    if !has_gradle || !has_shadow {
+        eprintln!("skipping Gradle plugin bridge test: Gradle/Shadow cache not present");
+        return;
+    }
+
+    let root = temp_dir("shadow-plugin");
+    let project = root.join("shadow-demo");
+    let cache = root.join("cache");
+    fs::create_dir_all(&project).unwrap();
+    write(
+        &project.join("settings.gradle"),
+        "rootProject.name = 'shadow-demo'\n",
+    );
+    write(
+        &project.join("build.gradle"),
+        r#"
+plugins {
+    id 'java'
+    id 'com.gradleup.shadow' version '9.2.2'
+}
+version = '1.0'
+
+repositories {
+    mavenCentral()
+}
+
+tasks.register('fatJar', ShadowJar) {
+    from sourceSets.main.output
+    archiveBaseName = 'demo'
+    archiveVersion = project.version
+    archiveClassifier = 'fat'
+    destinationDirectory = layout.buildDirectory.dir('libs')
+    manifest {
+        attributes 'Main-Class': 'org.sat4j.test.Foo', 'X-Test': 'yes'
+    }
+    relocate 'org.sat4j', 'net.fabricmc.loader.impl.lib.sat4j'
+    exclude 'about.html'
+}
+"#,
+    );
+    write(
+        &project.join("src/main/java/org/sat4j/test/Foo.java"),
+        "package org.sat4j.test;\npublic class Foo { public static void main(String[] a) {} }\n",
+    );
+    write(&project.join("src/main/resources/hello.txt"), "hello\n");
+    write(&project.join("src/main/resources/about.html"), "about\n");
+
+    let out = run(&project, &cache, &["clean", "fatJar"]);
+    let out_text = text(&out);
+    assert!(out.status.success(), "{}", out_text);
+    assert!(out_text.contains("> Task :fatJar"), "{}", out_text);
+
+    let jar_path = project.join("build/libs/demo-1.0-fat.jar");
+    assert!(jar_path.is_file(), "missing {}", jar_path.display());
+    let mut archive = zip::ZipArchive::new(fs::File::open(&jar_path).unwrap()).unwrap();
+    assert!(archive
+        .by_name("net/fabricmc/loader/impl/lib/sat4j/test/Foo.class")
+        .is_ok());
+    assert!(archive.by_name("org/sat4j/test/Foo.class").is_err());
+    assert!(archive.by_name("hello.txt").is_ok());
+    assert!(archive.by_name("about.html").is_err());
+    let mut manifest = String::new();
+    archive
+        .by_name("META-INF/MANIFEST.MF")
+        .unwrap()
+        .read_to_string(&mut manifest)
+        .unwrap();
+    assert!(
+        manifest.contains("Main-Class: org.sat4j.test.Foo"),
+        "{}",
+        manifest
+    );
+    assert!(manifest.contains("X-Test: yes"), "{}", manifest);
+
+    let _ = fs::remove_dir_all(&root);
+}

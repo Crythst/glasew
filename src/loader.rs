@@ -972,6 +972,11 @@ fn apply_call(
                 apply_plugins_block(project, block, env)?;
             }
         }
+        "buildscript" => {
+            if let Some(block) = block {
+                apply_buildscript_block(project, block, env)?;
+            }
+        }
         "repositories" => {
             if let Some(block) = block {
                 let repos = parse_repositories_block(project, block, env)?;
@@ -1199,6 +1204,44 @@ struct PluginDecl {
     apply: bool,
 }
 
+fn apply_buildscript_block(project: &mut Project, block: &Block, env: &mut ApplyEnv) -> Result<()> {
+    for stmt in &block.stmts {
+        let Stmt::Expr(Expr::Call {
+            callee,
+            block: Some(inner),
+            ..
+        }) = stmt
+        else {
+            continue;
+        };
+        if callee.static_path().as_deref() != Some(&["dependencies".to_string()]) {
+            continue;
+        }
+        for dep_stmt in &inner.stmts {
+            let Stmt::Expr(Expr::Call { callee, args, .. }) = dep_stmt else {
+                continue;
+            };
+            let Some(path) = callee.static_path() else {
+                continue;
+            };
+            if path.last().map(|s| s == "classpath").unwrap_or(false) {
+                for arg in args {
+                    let mut values = Vec::new();
+                    flatten_strings(eval_in(project, env, arg)?, &mut values);
+                    for value in values {
+                        if !value.trim().is_empty()
+                            && !project.buildscript_dependencies.contains(&value)
+                        {
+                            project.buildscript_dependencies.push(value);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn apply_plugins_block(project: &mut Project, block: &Block, env: &mut ApplyEnv) -> Result<()> {
     let mut decls: Vec<PluginDecl> = Vec::new();
     for stmt in &block.stmts {
@@ -1325,10 +1368,16 @@ fn apply_plugin(
     apply: bool,
     _env: &ApplyEnv,
 ) -> Result<()> {
+    let id = raw_id.trim();
+    if let Some(version) = version {
+        project
+            .plugin_versions
+            .entry(id.to_string())
+            .or_insert_with(|| version.to_string());
+    }
     if !apply {
         return Ok(());
     }
-    let id = raw_id.trim();
     if id.starts_with("com.android.") {
         bail!(
             "Android project builds are explicitly not supported by glasew (plugin '{}').\nOnly Java/JVM and Minecraft/Fabric Loom projects are supported.",
@@ -1360,9 +1409,24 @@ fn apply_plugin(
                     ..Default::default()
                 });
         }
-        "java" | "java-library" | "application" | "base" | "java-base" | "java-platform"
-        | "maven-publish" | "idea" | "eclipse" | "signing" | "project-report"
-        | "build-dashboard" | "help-tasks" | "jacoco" | "checkstyle" | "pmd" | "antlr" => {
+        "java"
+        | "java-library"
+        | "application"
+        | "base"
+        | "java-base"
+        | "java-platform"
+        | "maven-publish"
+        | "idea"
+        | "eclipse"
+        | "signing"
+        | "project-report"
+        | "build-dashboard"
+        | "help-tasks"
+        | "jacoco"
+        | "checkstyle"
+        | "pmd"
+        | "antlr"
+        | "com.gradleup.shadow" => {
             project.plugins.insert(id.to_string());
             if id == "application" {
                 project.plugins.insert("java".to_string());
@@ -3250,6 +3314,7 @@ fn extract_task_dependency_expr(
     names: &mut Vec<String>,
 ) -> Result<()> {
     match expr {
+        Expr::Ident(name) => names.push(name.clone()),
         Expr::Str { value, .. } => names.push(value.clone()),
         Expr::List(items) => {
             for item in items {
@@ -3299,6 +3364,7 @@ fn register_custom_task(
         "Copy" => CustomTaskKind::Copy,
         "Zip" => CustomTaskKind::Zip,
         "Exec" => CustomTaskKind::Exec,
+        "ShadowJar" | "ProGuardTask" => CustomTaskKind::GradlePlugin,
         _ => return Ok(false),
     };
     let mut task = CustomTask {
@@ -3310,6 +3376,10 @@ fn register_custom_task(
         zip: ZipOptions::default(),
         duplicates_exclude: false,
         exec: ExecOptions::default(),
+        gradle: GradleTaskOptions {
+            task_type: simple.to_string(),
+            ..Default::default()
+        },
         enabled: true,
     };
     parse_custom_task_block(project, &mut task, block, env)?;
@@ -3330,6 +3400,20 @@ fn parse_custom_task_block(
                     continue;
                 };
                 let key = path.join(".");
+                if task.kind == CustomTaskKind::GradlePlugin {
+                    if path.len() == 1 && key == "configurations" {
+                        collect_configuration_names(value, &mut task.gradle.configurations);
+                        continue;
+                    }
+                    if let Some(config_name) = expr_config_files_name(value) {
+                        if !task.gradle.nest_configurations.contains(&config_name) {
+                            task.gradle.nest_configurations.push(config_name);
+                        }
+                        if path.len() == 1 {
+                            continue;
+                        }
+                    }
+                }
                 match key.as_str() {
                     "group" => task.group = Some(eval_in(project, env, value)?.stringify()),
                     "description" => {
@@ -3392,7 +3476,53 @@ fn parse_custom_task_block(
                 let joined = path.join(".");
                 match joined.as_str() {
                     "from" => {
-                        if let Some(spec) = parse_copy_source_spec(
+                        if task.kind == CustomTaskKind::GradlePlugin {
+                            let mut paths = Vec::new();
+                            for arg in args {
+                                if let Some(spath) = arg.static_path() {
+                                    let dep = if spath == ["sourceSets", "main", "output"] {
+                                        Some("classes".to_string())
+                                    } else if spath == ["sourceSets", "test", "output"] {
+                                        Some("testClasses".to_string())
+                                    } else if spath.len() == 2
+                                        && spath[1] == "destinationDir"
+                                        && project.custom_tasks.contains_key(&spath[0])
+                                    {
+                                        Some(spath[0].clone())
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(dep) = dep {
+                                        if !task.depends_on.contains(&dep) {
+                                            task.depends_on.push(dep);
+                                        }
+                                    }
+                                }
+                                eval_gradle_from_expr(project, env, arg, &mut paths)?;
+                            }
+                            for path in paths {
+                                if !task.gradle.from_paths.contains(&path) {
+                                    task.gradle.from_paths.push(path);
+                                }
+                            }
+                            if let Some(inner) = inner_block {
+                                for s in &inner.stmts {
+                                    if let Stmt::Expr(Expr::Call { callee, args, .. }) = s {
+                                        if let Some(p) = callee.static_path() {
+                                            match p.join(".").as_str() {
+                                                "include" => task.copy_spec.includes.extend(
+                                                    eval_copy_patterns(project, env, args)?,
+                                                ),
+                                                "exclude" => task.copy_spec.excludes.extend(
+                                                    eval_copy_patterns(project, env, args)?,
+                                                ),
+                                                _ => {}
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else if let Some(spec) = parse_copy_source_spec(
                             project,
                             env,
                             args,
@@ -3488,6 +3618,53 @@ fn parse_custom_task_block(
                             _ => {}
                         }
                     }
+                    "manifest" if task.kind == CustomTaskKind::GradlePlugin => {
+                        if let Some(inner) = inner_block {
+                            parse_gradle_manifest_block(
+                                project,
+                                env,
+                                inner,
+                                &mut task.gradle.manifest,
+                            )?;
+                        }
+                    }
+                    "relocate" if task.kind == CustomTaskKind::GradlePlugin => {
+                        let mut values = Vec::new();
+                        for arg in args {
+                            flatten_strings(eval_in(project, env, arg)?, &mut values);
+                        }
+                        if values.len() >= 2 {
+                            task.gradle
+                                .relocators
+                                .push((values[0].clone(), values[1].clone()));
+                        }
+                    }
+                    "injars" | "outjars" | "configuration" | "libraryjars"
+                        if task.kind == CustomTaskKind::GradlePlugin =>
+                    {
+                        let Some(arg) = args.first() else { continue };
+                        let Some(path) = eval_gradle_path_arg(project, env, arg)? else {
+                            continue;
+                        };
+                        match joined.as_str() {
+                            "injars" => task.gradle.proguard_injars = Some(path),
+                            "outjars" => task.gradle.proguard_outjars = Some(path),
+                            "configuration" => task.gradle.proguard_configuration = Some(path),
+                            "libraryjars" => {
+                                if !task.gradle.library_jars.contains(&path) {
+                                    task.gradle.library_jars.push(path);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    "doLast" if task.kind == CustomTaskKind::GradlePlugin => {
+                        if let Some(inner) = inner_block {
+                            if block_mentions_nest_jars(inner) {
+                                task.gradle.nest_archive = true;
+                            }
+                        }
+                    }
                     "onlyIf" => {
                         let condition = if let Some(inner) = inner_block {
                             let mut last = Value::Bool(true);
@@ -3510,6 +3687,211 @@ fn parse_custom_task_block(
         }
     }
     Ok(())
+}
+
+fn collect_configuration_names(expr: &Expr, out: &mut Vec<String>) {
+    match expr {
+        Expr::List(items) => {
+            for item in items {
+                collect_configuration_names(item, out);
+            }
+        }
+        Expr::Map(entries) => {
+            for (_, value) in entries {
+                collect_configuration_names(value, out);
+            }
+        }
+        _ => {
+            if let Some(path) = expr.static_path() {
+                let name = if path.len() >= 3
+                    && path[path.len() - 3] == "project"
+                    && path[path.len() - 2] == "configurations"
+                {
+                    Some(path.last().cloned().unwrap_or_default())
+                } else if path.len() >= 2 && path[path.len() - 2] == "configurations" {
+                    Some(path.last().cloned().unwrap_or_default())
+                } else {
+                    None
+                };
+                if let Some(name) = name {
+                    if !name.is_empty() && !out.contains(&name) {
+                        out.push(name);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn expr_config_files_name(expr: &Expr) -> Option<String> {
+    let Expr::Member { object, name } = expr else {
+        return None;
+    };
+    if name != "files" {
+        return None;
+    }
+    let path = object.static_path()?;
+    if path.len() >= 2 && path[path.len() - 2] == "configurations" {
+        return path.last().cloned();
+    }
+    None
+}
+
+fn eval_gradle_path_arg(
+    project: &mut Project,
+    env: &ApplyEnv,
+    expr: &Expr,
+) -> Result<Option<PathBuf>> {
+    if let Some(path) = expr.static_path() {
+        if path.len() == 2 && path[1] == "archiveFile" {
+            if let Some(task) = project.custom_tasks.get(&path[0]) {
+                return Ok(Some(project.gradle_task_path(task)));
+            }
+        }
+    }
+    let value = eval_in(project, env, expr)?;
+    Ok(match value {
+        Value::File(path) => Some(path),
+        Value::Files(paths) => paths.into_iter().next(),
+        Value::Str(raw) | Value::Unknown(raw) if !raw.trim().is_empty() => {
+            Some(resolve_copy_path(project, &raw))
+        }
+        _ => None,
+    })
+}
+
+fn eval_gradle_from_expr(
+    project: &mut Project,
+    env: &ApplyEnv,
+    expr: &Expr,
+    out: &mut Vec<PathBuf>,
+) -> Result<()> {
+    if let Some(path) = expr.static_path() {
+        if path.len() == 3 && path[0] == "sourceSets" && path[1] == "main" && path[2] == "output" {
+            out.push(project.classes_dir(false));
+            out.push(project.resources_output_dir(false));
+            return Ok(());
+        }
+        if path.len() == 3 && path[0] == "sourceSets" && path[1] == "test" && path[2] == "output" {
+            out.push(project.classes_dir(true));
+            out.push(project.resources_output_dir(true));
+            return Ok(());
+        }
+        if path.len() == 2 && path[1] == "destinationDir" {
+            if let Some(task) = project.custom_tasks.get(&path[0]) {
+                let dest = task
+                    .copy_spec
+                    .into
+                    .clone()
+                    .map(|p| project.abs_path(&p))
+                    .unwrap_or_else(|| project.build_dir());
+                out.push(dest);
+                return Ok(());
+            }
+        }
+    }
+    let value = eval_in(project, env, expr)?;
+    match value {
+        Value::File(path) => out.push(path),
+        Value::Files(paths) => out.extend(paths),
+        Value::List(items) => {
+            for item in items {
+                match item {
+                    Value::File(path) => out.push(path),
+                    Value::Files(paths) => out.extend(paths),
+                    Value::Str(raw) | Value::Unknown(raw) if !raw.trim().is_empty() => {
+                        out.push(resolve_copy_path(project, &raw));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Value::Str(raw) | Value::Unknown(raw) if !raw.trim().is_empty() => {
+            out.push(resolve_copy_path(project, &raw));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn parse_gradle_manifest_block(
+    project: &mut Project,
+    env: &ApplyEnv,
+    block: &Block,
+    out: &mut BTreeMap<String, String>,
+) -> Result<()> {
+    for stmt in &block.stmts {
+        match stmt {
+            Stmt::Expr(Expr::Call { callee, args, .. }) => {
+                let Some(path) = callee.static_path() else {
+                    continue;
+                };
+                if path.last().map(|s| s == "attributes").unwrap_or(false) {
+                    for arg in args {
+                        let value = eval_in(project, env, arg)?;
+                        collect_manifest_attributes(&value, out);
+                    }
+                }
+            }
+            Stmt::Assign { target, value, .. } => {
+                if let Some(path) = target.static_path() {
+                    if path.last().map(|s| s == "attributes").unwrap_or(false) {
+                        let value = eval_in(project, env, value)?;
+                        collect_manifest_attributes(&value, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn block_mentions_nest_jars(block: &Block) -> bool {
+    for stmt in &block.stmts {
+        match stmt {
+            Stmt::Expr(Expr::Call {
+                callee,
+                args,
+                block,
+                ..
+            }) => {
+                if let Some(path) = callee.static_path() {
+                    if path.last().map(|s| s == "nestJars").unwrap_or(false) {
+                        return true;
+                    }
+                }
+                for arg in args {
+                    if let Expr::Closure(inner) = arg {
+                        if block_mentions_nest_jars(inner) {
+                            return true;
+                        }
+                    }
+                }
+                if let Some(inner) = block {
+                    if block_mentions_nest_jars(inner) {
+                        return true;
+                    }
+                }
+            }
+            Stmt::If {
+                then_block,
+                else_block,
+                ..
+            } => {
+                if block_mentions_nest_jars(then_block) {
+                    return true;
+                }
+                if let Some(else_block) = else_block {
+                    if block_mentions_nest_jars(else_block) {
+                        return true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn apply_copy_source_spec_block(

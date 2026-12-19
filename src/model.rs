@@ -324,6 +324,22 @@ pub enum CustomTaskKind {
     Copy,
     Zip,
     Exec,
+    GradlePlugin,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct GradleTaskOptions {
+    pub task_type: String,
+    pub manifest: BTreeMap<String, String>,
+    pub relocators: Vec<(String, String)>,
+    pub from_paths: Vec<PathBuf>,
+    pub configurations: Vec<String>,
+    pub proguard_injars: Option<PathBuf>,
+    pub proguard_outjars: Option<PathBuf>,
+    pub proguard_configuration: Option<PathBuf>,
+    pub library_jars: Vec<PathBuf>,
+    pub nest_configurations: Vec<String>,
+    pub nest_archive: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -355,6 +371,7 @@ pub struct CustomTask {
     pub zip: ZipOptions,
     pub duplicates_exclude: bool,
     pub exec: ExecOptions,
+    pub gradle: GradleTaskOptions,
     pub enabled: bool,
 }
 
@@ -439,6 +456,10 @@ pub struct Project {
     pub version: Option<String>,
     pub description: Option<String>,
     pub plugins: HashSet<String>,
+    /// Plugin id -> requested version declared in the `plugins {}` block.
+    pub plugin_versions: BTreeMap<String, String>,
+    /// Coordinates from `buildscript { dependencies { classpath ... } }`.
+    pub buildscript_dependencies: Vec<String>,
     /// Version of the Fabric Loom plugin when `net.fabricmc.fabric-loom` is applied.
     pub loom_version: Option<String>,
     pub repositories: Vec<Repository>,
@@ -470,6 +491,8 @@ impl Project {
             version: None,
             description: None,
             plugins: HashSet::new(),
+            plugin_versions: BTreeMap::new(),
+            buildscript_dependencies: Vec::new(),
             loom_version: None,
             repositories: Vec::new(),
             source_sets: SourceSets::default(),
@@ -578,6 +601,40 @@ impl Project {
                     .extension
                     .clone()
                     .unwrap_or_else(|| "zip".to_string());
+                let mut parts = vec![base];
+                if let Some(v) = version.filter(|v| !v.is_empty() && v != "unspecified") {
+                    parts.push(v);
+                }
+                if let Some(c) = classifier {
+                    parts.push(c);
+                }
+                format!("{}.{}", parts.join("-"), ext)
+            }
+        };
+        dest.join(file_name)
+    }
+
+    /// Output path of a Gradle plugin archive task (ShadowJar etc.).
+    pub fn gradle_task_path(&self, task: &CustomTask) -> PathBuf {
+        let dest = match &task.zip.destination_dir {
+            Some(dir) => self.abs_path(dir),
+            None => self.build_dir().join("libs"),
+        };
+        let file_name = match &task.zip.archive_file_name {
+            Some(name) => name.clone(),
+            None => {
+                let base = task
+                    .zip
+                    .base_name
+                    .clone()
+                    .unwrap_or_else(|| self.name.clone());
+                let version = task.zip.version.clone().or_else(|| self.version.clone());
+                let classifier = task.zip.classifier.clone().filter(|c| !c.is_empty());
+                let ext = task
+                    .zip
+                    .extension
+                    .clone()
+                    .unwrap_or_else(|| "jar".to_string());
                 let mut parts = vec![base];
                 if let Some(v) = version.filter(|v| !v.is_empty() && v != "unspecified") {
                     parts.push(v);

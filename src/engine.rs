@@ -752,6 +752,7 @@ fn task_rows(project: &Project) -> Vec<(String, u32, String)> {
             crate::model::CustomTaskKind::Copy => "Custom Copy task.",
             crate::model::CustomTaskKind::Zip => "Custom Zip task.",
             crate::model::CustomTaskKind::Exec => "Custom Exec task.",
+            crate::model::CustomTaskKind::GradlePlugin => "Gradle plugin task.",
         };
         rows.push((
             name.clone(),

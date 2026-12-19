@@ -112,7 +112,7 @@ glasew -p /path/to/gradle-project migrate --replace-gradlew
 | `classes` / `testClasses` | 生命周期聚合任务 |
 | `jar` | 纯 Rust 写 ZIP/JAR，支持 `manifest { attributes ... }`、`archiveBaseName`、`archiveVersion`、`archiveFileName`、`destinationDirectory`、`from(...) { rename ... }`、`include` / `exclude`、`duplicatesStrategy = DuplicatesStrategy.EXCLUDE`；Fabric Loom 下自动把 `include(...)` 配置的 jar 嵌入 `META-INF/jars/` |
 | `sourcesJar` | `java { withSourcesJar() }` 时自动启用并加入 `assemble`；支持 `tasks.named('sourcesJar') { dependsOn ...; exclude ... }` |
-| 自定义 `Copy` / `Zip` / `Exec` 任务 | `tasks.register('name', Copy|Zip|Exec) { ... }`；Copy/Zip 支持 `from`、`into`、`zipTree`、`configurations.X.collect { zipTree(it) }`、`include` / `exclude`、`eachFile` 路径重写、`rename`、`expand`、`dependsOn`、`duplicatesStrategy`、`destinationDirectory`、`archiveBaseName/Version/Classifier/Extension/FileName`；Exec 支持 `commandLine`、`executable`、`args`、`workingDir`、`onlyIf` |
+| 自定义 `Copy` / `Zip` / `Exec` / 插件任务 | `tasks.register('name', Copy|Zip|Exec|ShadowJar|ProGuardTask) { ... }`；Copy/Zip 支持 `from`、`into`、`zipTree`、`configurations.X.collect { zipTree(it) }`、`include` / `exclude`、`eachFile` 路径重写、`rename`、`expand`、`dependsOn`、`duplicatesStrategy`、`destinationDirectory`、`archiveBaseName/Version/Classifier/Extension/FileName`；Exec 支持 `commandLine`、`executable`、`args`、`workingDir`、`onlyIf`；`ShadowJar` / `ProGuardTask` 通过本地 Gradle 插件桥接执行（见下文） |
 | `test` | JUnit Platform（5.x / 6.x Console Standalone）与 JUnit 4；支持 `--tests` 过滤、`systemProperty`、`environment`、`jvmArgs`；成功时默认只显示测试摘要，完整测试日志用 `--info` 或失败时自动输出 |
 | `run` | 运行 `application` 插件配置的 `mainClass`，`--args="..."` 传参 |
 | `runClient` / `runServer` | Fabric Loom 运行任务：自举/复用 Minecraft、Fabric Loader、natives 与 assets，支持 `loom { runs { ... } }` 自定义 run 配置（`runDir`、`vmArgs`、`programArgs`、`environment`） |
@@ -218,6 +218,20 @@ tasks.register('buildRust', Exec) {
 - `workingDir` 指定工作目录，输出直接继承到当前终端；
 - `onlyIf { ... }` 为 false 时任务显示 `SKIPPED` 且不执行；
 - 支持 `providers.gradleProperty(...).map { ... }.getOrElse(...)`、`System.getProperty(...)` 以及常用字符串方法（`toLowerCase` / `toUpperCase` / `contains` / `startsWith` / `endsWith` / `toBoolean` / `toInteger` 等）。
+
+### Gradle 插件任务桥接（ShadowJar / ProGuardTask）
+
+对于依赖真实 Gradle 插件的任务，glasew 提供一个轻量桥接：启动 Java helper，
+隔离加载本机 Gradle 发行版与插件 jar，通过 Gradle `ProjectBuilder` 创建真实插件任务并执行其 action。
+
+- 当前支持：
+  - `ShadowJar`：`from`、`include` / `exclude`、`manifest`、`relocate`、`configurations`、归档名/版本/classifier/扩展名/输出目录；
+  - `ProGuardTask`：`injars`、`outjars`、`configuration`、`libraryjars`；
+  - `dependsOn` 与任务图协作（插件任务仍由 glasew 调度）。
+- 运行要求：
+  - 本机存在 Gradle wrapper 发行版缓存（`~/.gradle/wrapper/dists`）或系统 Gradle，也可用 `GLASEW_GRADLE_HOME` 指定；
+  - 插件 jar 优先复用 Gradle/Maven 本地缓存，否则从 Gradle Plugin Portal / Maven Central 等仓库解析。
+- 这是针对常见插件任务的渐进式适配，不是完整的 Gradle 插件运行时；仍不支持任意插件 DSL、`doFirst`/`doLast` 中的任意脚本逻辑（`JarNester.nestJars` 有专门识别）以及自定义任务类。
 
 `processResources` 占位符替换：
 
@@ -548,8 +562,9 @@ glasew 有意保持小而专注，以下内容**不在当前范围内**，遇到
 
 - 不编译 Kotlin / Scala / Groovy / Android 源码；应用 `kotlin`、`scala`、`groovy`、`war`、`com.android.*`
   插件会直接报错；未知第三方插件给出警告并忽略；
-- 不支持自定义 Gradle 插件；自定义任务仅支持 `Copy` / `Zip` / `Exec` 的声明式子集（见上文），`doLast`、`doFirst`、
-  其他自定义任务类型、`for`/`while` 等通用脚本控制流、`buildscript` 类路径依赖不支持；
+- 不支持任意自定义 Gradle 插件；自定义任务支持 `Copy` / `Zip` / `Exec` 的声明式子集，以及通过桥接执行的
+  `ShadowJar` / `ProGuardTask`（见上文）；`doLast`、`doFirst` 仅识别少量已知模式（如 `JarNester.nestJars`），
+  其他任意任务类型、`for`/`while` 等通用脚本控制流仍不支持；
   `if`/`else` 仅用于条件配置/条件依赖；
 - 闭包字面量只对已识别的模式求值（`zipTree`、`configurations.X.collect`、`eachFile` 路径改写、`rename`、
   `expand` 等），任意 Groovy/Kotlin 闭包代码不会执行；
@@ -591,6 +606,7 @@ src/
 │   └── version.rs   Maven 风格版本比较、动态版本与区间
 ├── jdk.rs           JDK 检测、工具链、--release、运行时选择
 ├── javac_daemon.rs  持久化 javac 编译守护进程（含 javac_helper/GlasewJavacServer.java）
+├── gradle_bridge.rs 可选 Gradle 插件任务桥接（含 gradle_helper/GlasewGradleHost.java、GlasewGradleBridge.java）
 ├── loom.rs          Fabric Loom 自举（Minecraft/Fabric Meta/natives/assets）与缓存
 ├── migrate.rs       Gradle 自动迁移：兼容性分析、glasew.toml、glasew wrapper、可选替换 gradlew
 ├── tasks.rs         compile / resources / jar / sourcesJar / test / run / clean、自定义 Copy/Zip/Exec、占位符与指纹

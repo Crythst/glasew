@@ -3,6 +3,7 @@ mod classpath;
 mod cli;
 mod engine;
 mod eval;
+mod gradle_bridge;
 mod javac_daemon;
 mod jdk;
 mod loader;
