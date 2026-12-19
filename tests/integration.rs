@@ -720,3 +720,53 @@ processResources {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn process_resources_from_sources_and_env_ternary() {
+    let root = temp_dir("resources-from");
+    let project = root.join("resources-from-demo");
+    let cache = root.join("cache");
+    fs::create_dir_all(&project).unwrap();
+    write(
+        &project.join("settings.gradle"),
+        "rootProject.name = 'resources-from-demo'\n",
+    );
+    write(
+        &project.join("build.gradle"),
+        r#"
+plugins { id 'java' }
+
+def ENV = System.getenv()
+version = '1.0' + (ENV.GLASEW_TEST_SURELY_MISSING_ENV ? '' : '+local')
+
+processResources {
+    from('extra/banner.txt') {
+        into 'nested'
+        rename { 'renamed.txt' }
+    }
+    filesMatching('info.txt') {
+        expand 'version': project.version
+    }
+}
+"#,
+    );
+    write(&project.join("extra/banner.txt"), "banner\n");
+    write(
+        &project.join("src/main/resources/info.txt"),
+        "v=${version}\n",
+    );
+
+    let out = run(&project, &cache, &["processResources"]);
+    let out_text = text(&out);
+    assert!(out.status.success(), "{}", out_text);
+    assert_eq!(
+        fs::read_to_string(project.join("build/resources/main/nested/renamed.txt")).unwrap(),
+        "banner\n"
+    );
+    assert_eq!(
+        fs::read_to_string(project.join("build/resources/main/info.txt")).unwrap(),
+        "v=1.0+local\n"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}

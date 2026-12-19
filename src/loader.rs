@@ -3310,6 +3310,7 @@ fn apply_process_resources_block(
     let mut rules: Vec<FilesMatchingRule> = Vec::new();
     let mut includes: Vec<String> = Vec::new();
     let mut excludes: Vec<String> = Vec::new();
+    let mut sources: Vec<CopySourceSpec> = Vec::new();
     for stmt in &block.stmts {
         // `def properties = [ version: project.version, ... ]` inside the
         // processResources configuration closure creates a local variable
@@ -3337,6 +3338,17 @@ fn apply_process_resources_block(
         match path.join(".").as_str() {
             "dependsOn" => {
                 depends.extend(extract_task_dependency_names(project, env, args)?);
+            }
+            "from" => {
+                if let Some(spec) = parse_copy_source_spec(
+                    project,
+                    env,
+                    args,
+                    inner_block.as_ref(),
+                    &mut depends,
+                )? {
+                    sources.push(spec);
+                }
             }
             "inputs.property" | "inputs.properties" => {
                 if path.last().map(|s| s == "property").unwrap_or(false) {
@@ -3400,6 +3412,7 @@ fn apply_process_resources_block(
     opts.files_matching.extend(rules);
     opts.includes.extend(includes);
     opts.excludes.extend(excludes);
+    opts.sources.extend(sources);
     Ok(())
 }
 
@@ -3818,16 +3831,24 @@ fn parse_custom_task_block(
                                         }
                                     }
                                 }
-                                eval_gradle_from_expr(project, env, arg, &mut paths)?;
+                                eval_gradle_from_expr(
+                                    project,
+                                    env,
+                                    arg,
+                                    &mut paths,
+                                    &mut task.depends_on,
+                                )?;
                             }
-                            for path in paths {
-                                if !task.gradle.from_paths.contains(&path) {
-                                    task.gradle.from_paths.push(path);
-                                }
-                            }
+                            let mut renames = Vec::new();
+                            let mut into = None;
                             if let Some(inner) = inner_block {
                                 for s in &inner.stmts {
-                                    if let Stmt::Expr(Expr::Call { callee, args, .. }) = s {
+                                    if let Stmt::Expr(Expr::Call {
+                                        callee,
+                                        args,
+                                        block: sub_block,
+                                    }) = s
+                                    {
                                         if let Some(p) = callee.static_path() {
                                             match p.join(".").as_str() {
                                                 "include" => task.copy_spec.includes.extend(
@@ -3836,10 +3857,38 @@ fn parse_custom_task_block(
                                                 "exclude" => task.copy_spec.excludes.extend(
                                                     eval_copy_patterns(project, env, args)?,
                                                 ),
+                                                "rename" => parse_rename(
+                                                    project,
+                                                    env,
+                                                    args,
+                                                    sub_block.as_ref(),
+                                                    &mut renames,
+                                                )?,
+                                                "into" => {
+                                                    if let Some(v) = eval_first_value(
+                                                        project, env, args,
+                                                    )? {
+                                                        into = Some(eval_path_value(project, &v));
+                                                    }
+                                                }
                                                 _ => {}
                                             }
                                         }
                                     }
+                                }
+                            }
+                            for path in paths {
+                                if !task
+                                    .gradle
+                                    .from_specs
+                                    .iter()
+                                    .any(|spec| spec.path == path)
+                                {
+                                    task.gradle.from_specs.push(GradleFromSpec {
+                                        path,
+                                        into: into.clone(),
+                                        renames: renames.clone(),
+                                    });
                                 }
                             }
                         } else if let Some(spec) = parse_copy_source_spec(
@@ -3919,6 +3968,11 @@ fn parse_custom_task_block(
                             if !task.depends_on.contains(&dep) {
                                 task.depends_on.push(dep);
                             }
+                        }
+                    }
+                    "workingDir" => {
+                        if let Some(v) = eval_first_value(project, env, args)? {
+                            task.exec.working_dir = Some(eval_path_value(project, &v));
                         }
                     }
                     "destinationDirectory.set" => {
@@ -4169,7 +4223,17 @@ fn eval_gradle_from_expr(
     env: &ApplyEnv,
     expr: &Expr,
     out: &mut Vec<PathBuf>,
+    deps: &mut Vec<String>,
 ) -> Result<()> {
+    if let Some((target_project, set_name)) = extract_cross_project_source_set_output(expr) {
+        let target_dir = sibling_project_dir(project, &target_project);
+        out.extend(source_set_output_paths_in_dir(&target_dir, &set_name));
+        let dep = format!("{}:classes", target_project);
+        if !deps.contains(&dep) {
+            deps.push(dep);
+        }
+        return Ok(());
+    }
     if let Some(path) = expr.static_path() {
         if path.len() == 3 && path[0] == "sourceSets" && path[2] == "output" {
             out.extend(source_set_output_paths(project, &path[1]));
@@ -4394,6 +4458,75 @@ fn source_set_output_paths(project: &Project, name: &str) -> Vec<PathBuf> {
     }
 }
 
+fn extract_cross_project_source_set_output(expr: &Expr) -> Option<(String, String)> {
+    let Expr::Member { object, name } = expr else {
+        return None;
+    };
+    if name != "output" {
+        return None;
+    }
+    let Expr::Member {
+        object: set_member,
+        name: set_name,
+    } = object.as_ref()
+    else {
+        return None;
+    };
+    let Expr::Member {
+        object: project_member,
+        name: source_sets_name,
+    } = set_member.as_ref()
+    else {
+        return None;
+    };
+    if source_sets_name != "sourceSets" {
+        return None;
+    }
+    let Expr::Call { callee, args, .. } = project_member.as_ref() else {
+        return None;
+    };
+    let path = callee.static_path()?;
+    if path.len() != 1 || path[0] != "project" {
+        return None;
+    }
+    let Expr::Str { value, .. } = args.first()? else {
+        return None;
+    };
+    Some((normalize_project_path(value), set_name.clone()))
+}
+
+fn sibling_project_dir(current: &Project, target_path: &str) -> PathBuf {
+    let target_path = normalize_project_path(target_path);
+    let depth = if current.path == ":" {
+        0
+    } else {
+        current
+            .path
+            .trim_start_matches(':')
+            .split(':')
+            .filter(|s| !s.is_empty())
+            .count()
+    };
+    let mut root = current.dir.clone();
+    for _ in 0..depth {
+        root.pop();
+    }
+    if target_path == ":" {
+        return root;
+    }
+    let rel = target_path.trim_start_matches(':').replace(':', "/");
+    root.join(rel)
+}
+
+fn source_set_output_paths_in_dir(dir: &Path, name: &str) -> Vec<PathBuf> {
+    let classes_set = if name == "main" { "main" } else { name };
+    let resources_set = if name == "main" { "main" } else { name };
+    vec![
+        dir.join("build").join("classes").join("java").join(classes_set),
+        dir.join("build").join("resources").join(resources_set),
+    ]
+}
+
 fn parse_copy_source_expr(
     project: &mut Project,
     env: &mut ApplyEnv,
@@ -4405,6 +4538,12 @@ fn parse_copy_source_expr(
             return Ok(Some(CopySource::Files(source_set_output_paths(
                 project, &path[1],
             ))));
+        }
+        if path.len() == 2 && path[0] == "configurations" {
+            return Ok(Some(CopySource::ConfigFiles(path[1].clone())));
+        }
+        if path.len() == 3 && path[0] == "configurations" && path[2] == "files" {
+            return Ok(Some(CopySource::ConfigFiles(path[1].clone())));
         }
     }
     match expr {

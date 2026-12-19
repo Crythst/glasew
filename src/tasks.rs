@@ -894,13 +894,35 @@ fn process_resources_task(env: &TaskEnv, test: bool) -> Result<TaskExecution> {
         }
     }
 
-    if files.is_empty() {
+    // Additional `processResources.from(...)` sources (including jars from
+    // configurations with `into` / `rename`).
+    let mut extra_entries: Vec<(String, SourceContent)> = Vec::new();
+    if !test {
+        let opts = &project.process_resources;
+        if !opts.sources.is_empty() {
+            let spec = CopySpec {
+                sources: opts.sources.clone(),
+                ..Default::default()
+            };
+            extra_entries = build_copy_entries(env, &spec, false)?;
+        }
+    }
+
+    if files.is_empty() && extra_entries.is_empty() {
         if output_dir.exists() {
             fs::remove_dir_all(&output_dir)?;
         }
         fs::create_dir_all(&output_dir)?;
         let _ = fs::remove_file(state_file(project, task_name));
         return Ok(TaskExecution::new(TaskStatus::NoSource));
+    }
+
+    let mut entries: BTreeMap<String, SourceContent> = BTreeMap::new();
+    for (rel, file) in &files {
+        entries.insert(rel.clone(), SourceContent::File(file.clone()));
+    }
+    for (rel, content) in extra_entries {
+        entries.insert(rel, content);
     }
 
     let mut parts = vec![
@@ -931,8 +953,8 @@ fn process_resources_task(env: &TaskEnv, test: bool) -> Result<TaskExecution> {
             ));
         }
     }
-    for (rel, file) in &files {
-        parts.push(format!("{}:{}", rel, util::hash_file(file)?));
+    for (rel, content) in &entries {
+        parts.push(format!("{}:{}", rel, content.fingerprint()?));
     }
     let fingerprint = hash_parts(&parts);
 
@@ -944,7 +966,7 @@ fn process_resources_task(env: &TaskEnv, test: bool) -> Result<TaskExecution> {
         fs::remove_dir_all(&output_dir)?;
     }
     fs::create_dir_all(&output_dir)?;
-    for (rel, file) in &files {
+    for (rel, content) in &entries {
         let dest = output_dir.join(rel);
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent)?;
@@ -959,27 +981,24 @@ fn process_resources_task(env: &TaskEnv, test: bool) -> Result<TaskExecution> {
             }
         }
         if properties.is_empty() {
-            fs::copy(file, &dest).with_context(|| {
-                format!(
-                    "failed to copy resource {} to {}",
-                    file.display(),
-                    dest.display()
-                )
+            fs::write(&dest, &*content.bytes()?).with_context(|| {
+                format!("failed to write resource {}", dest.display())
             })?;
         } else {
-            let bytes = fs::read(file)
-                .with_context(|| format!("failed to read resource {}", file.display()))?;
-            match String::from_utf8(bytes) {
+            let bytes = content.bytes()?;
+            match String::from_utf8(bytes.into_owned()) {
                 Ok(text) => {
                     let expanded = expand_placeholders(&text, &properties);
-                    fs::write(&dest, expanded)
-                        .with_context(|| format!("failed to write resource {}", dest.display()))?;
+                    fs::write(&dest, expanded).with_context(|| {
+                        format!("failed to write resource {}", dest.display())
+                    })?;
                 }
                 Err(err) => {
                     // Binary files are copied untouched even if a matching
                     // expand rule was configured.
-                    fs::write(&dest, err.into_bytes())
-                        .with_context(|| format!("failed to write resource {}", dest.display()))?;
+                    fs::write(&dest, err.into_bytes()).with_context(|| {
+                        format!("failed to write resource {}", dest.display())
+                    })?;
                 }
             }
         }
@@ -1055,6 +1074,23 @@ fn expand_source_entries(env: &TaskEnv, source: &CopySource) -> Result<Vec<Sourc
                     )
                 })?;
                 out.extend(entries);
+            }
+            Ok(out)
+        }
+        CopySource::ConfigFiles(config) => {
+            let artifacts =
+                env.cp
+                    .resolve_named_configuration(env.build, &env.project.path, config)?;
+            let mut out = Vec::new();
+            for artifact in artifacts {
+                let rel = artifact
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| artifact.to_string_lossy().to_string());
+                out.push(SourceEntry {
+                    rel,
+                    content: SourceContent::File(artifact),
+                });
             }
             Ok(out)
         }

@@ -280,6 +280,9 @@ pub enum CopySource {
     /// `configurations.<name>.collect { zipTree(it) }`: each resolved artifact
     /// of a custom configuration is expanded as a zip archive.
     ConfigZipTree(String),
+    /// `configurations.<name>` / `configurations.<name>.files`: the resolved
+    /// artifact files themselves (for example `from(configurations.builtinMod)`).
+    ConfigFiles(String),
     /// `zipTree(tasks.named("jar").get().archiveFile...)`: archive produced by
     /// another task in this project.
     TaskArchive(String),
@@ -332,11 +335,18 @@ pub enum CustomTaskKind {
 }
 
 #[derive(Clone, Debug, Default)]
+pub struct GradleFromSpec {
+    pub path: PathBuf,
+    pub into: Option<PathBuf>,
+    pub renames: Vec<RenameSpec>,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct GradleTaskOptions {
     pub task_type: String,
     pub manifest: BTreeMap<String, String>,
     pub relocators: Vec<(String, String)>,
-    pub from_paths: Vec<PathBuf>,
+    pub from_specs: Vec<GradleFromSpec>,
     pub configurations: Vec<String>,
     pub proguard_injars: Option<PathBuf>,
     pub proguard_outjars: Option<PathBuf>,
@@ -403,6 +413,7 @@ pub struct ProcessResourcesOptions {
     pub files_matching: Vec<FilesMatchingRule>,
     pub includes: Vec<String>,
     pub excludes: Vec<String>,
+    pub sources: Vec<CopySourceSpec>,
 }
 
 /// Configuration of the built-in `sourcesJar` task (enabled through

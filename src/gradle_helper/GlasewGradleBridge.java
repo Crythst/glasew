@@ -11,11 +11,13 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
 
 import org.gradle.api.Action;
 import org.gradle.api.Project;
 import org.gradle.api.Task;
 import org.gradle.api.artifacts.Configuration;
+import org.gradle.api.file.CopySpec;
 import org.gradle.api.internal.TaskInternal;
 import org.gradle.api.provider.SetProperty;
 import org.gradle.api.tasks.bundling.AbstractArchiveTask;
@@ -43,6 +45,8 @@ public final class GlasewGradleBridge {
         List<String> applyPlugins = new ArrayList<>();
         Map<String, String> manifest = new LinkedHashMap<>();
         List<String> fromPaths = new ArrayList<>();
+        Map<String, String> fromIntos = new LinkedHashMap<>();
+        Map<String, List<String[]>> fromRenames = new LinkedHashMap<>();
         List<String> includes = new ArrayList<>();
         List<String> excludes = new ArrayList<>();
         List<String[]> relocators = new ArrayList<>();
@@ -71,6 +75,15 @@ public final class GlasewGradleBridge {
                     if (p.length >= 3) manifest.put(p[1], p[2]);
                     break;
                 case "from": fromPaths.add(p[1]); break;
+                case "from_into":
+                    if (p.length >= 3) fromIntos.put(p[1], p[2]);
+                    break;
+                case "from_rename":
+                    if (p.length >= 5) {
+                        fromRenames.computeIfAbsent(p[1], key -> new ArrayList<>())
+                                .add(new String[] { p[2], p[3], p[4] });
+                    }
+                    break;
                 case "include": includes.add(p[1]); break;
                 case "exclude": excludes.add(p[1]); break;
                 case "relocate":
@@ -130,7 +143,25 @@ public final class GlasewGradleBridge {
         }
         if (task instanceof AbstractCopyTask copy) {
             for (String from : fromPaths) {
-                copy.from(new File(from));
+                final String fromKey = from;
+                copy.from(new File(from), (Action<CopySpec>) spec -> {
+                    String into = fromIntos.get(fromKey);
+                    if (into != null && !into.isEmpty()) {
+                        spec.into(into);
+                    }
+                    List<String[]> renames = fromRenames.get(fromKey);
+                    if (renames != null) {
+                        for (String[] rename : renames) {
+                            if ("constant".equals(rename[0])) {
+                                spec.rename(".*", Matcher.quoteReplacement(rename[1]));
+                            } else if ("replace".equals(rename[0])) {
+                                spec.rename(
+                                        java.util.regex.Pattern.quote(rename[1]),
+                                        Matcher.quoteReplacement(rename[2]));
+                            }
+                        }
+                    }
+                });
             }
             for (String include : includes) {
                 copy.include(include);

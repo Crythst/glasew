@@ -226,6 +226,33 @@ impl<'a> EvalCtx<'a> {
                     if let Some(value) = self.resolve_path_value(&path)? {
                         return Ok(value);
                     }
+                    // Resolve dotted access on script variables/maps held in the
+                    // local or extra-property scope (for example `ENV.GITHUB_ACTIONS`
+                    // where `def ENV = System.getenv()` is a map).
+                    if let Expr::Member { name, .. } = expr {
+                        if path.len() >= 2 {
+                            if let Some(base) = self.locals.get(&path[0]).cloned() {
+                                if matches!(base, Value::Map(_) | Value::List(_) | Value::Files(_))
+                                {
+                                    let mut value = base;
+                                    for segment in &path[1..path.len() - 1] {
+                                        value = lookup_member(value, segment);
+                                    }
+                                    return Ok(lookup_member(value, name));
+                                }
+                            }
+                            if let Some(base) = self.project.extra.get(&path[0]).cloned() {
+                                if matches!(base, Value::Map(_) | Value::List(_) | Value::Files(_))
+                                {
+                                    let mut value = base;
+                                    for segment in &path[1..path.len() - 1] {
+                                        value = lookup_member(value, segment);
+                                    }
+                                    return Ok(lookup_member(value, name));
+                                }
+                            }
+                        }
+                    }
                     return Ok(Value::Unknown(path.join(".")));
                 }
                 match expr {
@@ -244,6 +271,20 @@ impl<'a> EvalCtx<'a> {
                                     format!("failed to read {}", path.display())
                                 })?;
                                 return Ok(Value::Str(text));
+                            }
+                        }
+                        if matches!(
+                            name.as_str(),
+                            "absolutePath" | "getAbsolutePath" | "path" | "getPath"
+                        ) {
+                            match &base {
+                                Value::File(path) => {
+                                    return Ok(Value::Str(
+                                        path.to_string_lossy().to_string(),
+                                    ));
+                                }
+                                Value::Str(raw) => return Ok(Value::Str(raw.clone())),
+                                _ => {}
                             }
                         }
                         Ok(lookup_member(base, name))

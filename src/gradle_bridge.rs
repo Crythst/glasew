@@ -479,9 +479,39 @@ pub fn run_plugin_task(env: &TaskEnv, name: &str, task: &CustomTask) -> Result<T
     for (key, value) in &task.gradle.manifest {
         push_spec_line(&mut spec, "manifest", &[key, value]);
     }
-    for path in &task.gradle.from_paths {
-        if path.exists() {
-            push_spec_line(&mut spec, "from", &[&path.to_string_lossy()]);
+    for from in &task.gradle.from_specs {
+        if !from.path.exists() {
+            continue;
+        }
+        let path_text = from.path.to_string_lossy().to_string();
+        push_spec_line(&mut spec, "from", &[&path_text]);
+        if let Some(into) = &from.into {
+            let into_text = if into.is_absolute() {
+                into.strip_prefix(&project.dir)
+                    .unwrap_or(into)
+                    .to_string_lossy()
+                    .to_string()
+            } else {
+                into.to_string_lossy().to_string()
+            };
+            push_spec_line(&mut spec, "from_into", &[&path_text, &into_text]);
+        }
+        for rename in &from.renames {
+            match rename {
+                crate::model::RenameSpec::Constant(name) => {
+                    push_spec_line(&mut spec, "from_rename", &[&path_text, "constant", name, ""]);
+                }
+                crate::model::RenameSpec::ReplaceFirst {
+                    pattern,
+                    replacement,
+                } => {
+                    push_spec_line(
+                        &mut spec,
+                        "from_rename",
+                        &[&path_text, "replace", pattern, replacement],
+                    );
+                }
+            }
         }
     }
     for pattern in &task.copy_spec.includes {
