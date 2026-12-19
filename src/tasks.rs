@@ -536,7 +536,7 @@ fn compile_task(env: &TaskEnv, test: bool) -> Result<TaskExecution> {
     // Fabric Loom configures the Mixin annotation processor with named ->
     // intermediary mappings. Replicate the essential compiler arguments using
     // the cached mappings file.
-    if project.plugins.contains("fabric-loom") {
+    if !ap_path.is_empty() && project.plugins.contains("fabric-loom") {
         if let Some(mappings) = find_loom_mappings_tiny(project) {
             let mixin_cache = project.build_dir().join("loom-cache").join("mixin");
             let _ = fs::create_dir_all(&mixin_cache);
@@ -2257,6 +2257,7 @@ fn test_task(env: &TaskEnv) -> Result<TaskExecution> {
         .resolve(env.build, &project.path, CpKind::TestRuntime)?;
     let test_resources_dir = project.resources_output_dir(true);
     let main_resources_dir = project.resources_output_dir(false);
+    let main_classes_dir = project.classes_dir(false);
 
     let framework = match project.test.framework {
         crate::model::TestFramework::JUnitPlatform => "junit-platform",
@@ -2344,7 +2345,12 @@ fn test_task(env: &TaskEnv) -> Result<TaskExecution> {
     }
 
     let mut classpath: Vec<PathBuf> = Vec::new();
-    for p in [&test_classes_dir, &test_resources_dir, &main_resources_dir] {
+    for p in [
+        &test_classes_dir,
+        &test_resources_dir,
+        &main_classes_dir,
+        &main_resources_dir,
+    ] {
         if p.exists() && !classpath.contains(p) {
             classpath.push(p.clone());
         }
@@ -2365,6 +2371,11 @@ fn test_task(env: &TaskEnv) -> Result<TaskExecution> {
     }
     for (key, value) in &project.test.env {
         command.env(key, value);
+    }
+    if project.plugins.contains("fabric-loom") {
+        if let Some(mappings) = find_loom_mappings_tiny(project) {
+            command.arg(format!("-Dfabric.mappingPath={}", mappings.display()));
+        }
     }
 
     if framework == "junit-platform" {
@@ -2390,6 +2401,17 @@ fn test_task(env: &TaskEnv) -> Result<TaskExecution> {
                     console_version, project.path
                 )
             })?;
+        // The console standalone jar already bundles the JUnit Platform,
+        // Jupiter engine and API. Leaving separate JUnit jars on the
+        // classpath can cause duplicate class identities (especially under
+        // Fabric Loader's Knot class loader), making discovery find 0 tests.
+        let is_junit_jar = |path: &Path| -> bool {
+            let text = path.to_string_lossy().replace('\\', "/");
+            text.contains("/org/junit/")
+                || text.contains("/org/opentest4j/")
+                || text.contains("/org/apiguardian/")
+        };
+        classpath.retain(|path| *path == console_jar || !is_junit_jar(path));
         if !classpath.contains(&console_jar) {
             classpath.push(console_jar);
         }

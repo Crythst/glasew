@@ -114,7 +114,7 @@ glasew -p /path/to/gradle-project migrate --replace-gradlew
 | `jar` | 纯 Rust 写 ZIP/JAR，支持 `manifest { attributes ... }`、`archiveBaseName`、`archiveVersion`、`archiveFileName`、`destinationDirectory`、`from(...) { rename ... }`、`include` / `exclude`、`duplicatesStrategy = DuplicatesStrategy.EXCLUDE`；Fabric Loom 下自动把 `include(...)` 配置的 jar 嵌入 `META-INF/jars/` |
 | `sourcesJar` | `java { withSourcesJar() }` 时自动启用并加入 `assemble`；支持 `tasks.named('sourcesJar') { dependsOn ...; exclude ... }` |
 | 自定义 `Copy` / `Zip` / `Jar` / `Exec` / 插件任务 | `tasks.register('name', Copy|Zip|Jar|Exec|ShadowJar|ProGuardTask) { ... }`；`Jar` 默认输出到 `build/libs`，无类型的 `tasks.register('name') { doLast { out.text = src.text } }` 文件复制任务也会执行；Copy/Zip 支持 `from`、`into`、`zipTree`、`configurations.X.collect { zipTree(it) }`、`include` / `exclude`、`eachFile` 路径重写、`rename`、`expand`、`dependsOn`、`duplicatesStrategy`、`destinationDirectory`、`archiveBaseName/Version/Classifier/Extension/FileName`；Exec 支持 `commandLine`、`executable`、`args`、`workingDir`、`onlyIf`；`ShadowJar` / `ProGuardTask` 通过本地 Gradle 插件桥接执行（见下文） |
-| `test` | JUnit Platform（5.x / 6.x Console Standalone）与 JUnit 4；支持 `--tests` 过滤、`systemProperty`、`environment`、`jvmArgs`；成功时默认只显示测试摘要，完整测试日志用 `--info` 或失败时自动输出 |
+| `test` | JUnit Platform（5.x / 6.x Console Standalone）与 JUnit 4；支持 `--tests` 过滤、`systemProperty`、`environment`、`jvmArgs`；运行 JUnit Platform Console 时会移除重复的独立 JUnit/OpenTest4J/Apiguardian jar 以避免类身份冲突；成功时默认只显示测试摘要，完整测试日志用 `--info` 或失败时自动输出 |
 | `run` | 运行 `application` 插件配置的 `mainClass`，`--args="..."` 传参 |
 | `runClient` / `runServer` | Fabric Loom 运行任务：自举/复用 Minecraft、Fabric Loader、natives 与 assets，支持 `loom { runs { ... } }` 自定义 run 配置（`runDir`、`vmArgs`、`programArgs`、`environment`） |
 | `assemble` / `check` / `build` | 与 Gradle 生命周期一致：`build = assemble + check`，`check` 运行测试；支持脚本追加 `build.dependsOn finalJar` 等任务依赖，以及 `jar { enabled = false }` |
@@ -373,6 +373,7 @@ Generated:
 
 - **新环境 / 干净缓存**：直接运行 glasew（需联网首次下载），会自动完成 Loom 自举；之后可 `--offline`；
 - **已有 Gradle/Loom 缓存**：自动检测并复用，不重复下载；Minecraft 缓存同时支持工程本地 `build/.gradle/loom-cache` 与全局 `~/.gradle/caches/fabric-loom/minecraftMaven`（包括 Yarn 映射后的 `minecraft-merged` jar）；
+- **Loom 测试运行**：为 `fabric-loom` 工程注入 `-Dfabric.mappingPath=<mappings.tiny>`，并让测试类路径包含主输出目录，使 Fabric Loader 的 JUnit 集成测试可以正常发现和执行；
 - **Loom Mixin 注解处理**：自动补入 `fabric-mixin-compile-extensions` / `mapping-io` 到 processor path，并为 `fabric-loom` 工程注入 `inMapFileNamedIntermediary`、`outRefMapFile`、`defaultObfuscationEnv=named:intermediary` 等编译参数；
 - 缓存目录：`$GLASEW_CACHE_DIR/loom/<mc版本>/`（元数据、合并 jar、libraries、fabric 配套库、natives、assets）。
 
