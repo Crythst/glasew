@@ -1022,6 +1022,16 @@ fn apply_call(
                 apply_compile_block(project, true, block, env)?;
             }
         }
+        "processResources" => {
+            if let Some(block) = block {
+                apply_process_resources_block(project, block, env)?;
+            }
+        }
+        "sourcesJar" => {
+            if let Some(block) = block {
+                apply_sources_jar_block(project, block, env)?;
+            }
+        }
         "sourceSets" => {
             if let Some(block) = block {
                 apply_source_sets_block(project, block, env)?;

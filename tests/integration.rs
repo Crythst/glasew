@@ -307,7 +307,11 @@ tasks.register('copyDocs', Copy) {
     assert!(!project.join("glasew").exists());
 
     // Real migration with gradlew replacement and a bundled binary.
-    let out = run(&project, &cache, &["migrate", "--replace-gradlew", "--bundle"]);
+    let out = run(
+        &project,
+        &cache,
+        &["migrate", "--replace-gradlew", "--bundle"],
+    );
     let out_text = text(&out);
     assert!(out.status.success(), "migrate failed:\n{}", out_text);
     let manifest = fs::read_to_string(project.join("glasew.toml")).unwrap();
@@ -540,6 +544,44 @@ tasks.register('nativeBuild', Exec) {
         !marker.exists(),
         "marker should not be written when onlyIf is false"
     );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn top_level_process_resources_expands_placeholders() {
+    let root = temp_dir("pr-expand");
+    let project = root.join("expand-demo");
+    let cache = root.join("cache");
+    fs::create_dir_all(&project).unwrap();
+    write(
+        &project.join("settings.gradle"),
+        "rootProject.name = 'expand-demo'\n",
+    );
+    write(
+        &project.join("build.gradle"),
+        r#"
+plugins { id 'java' }
+version = '1.2.3'
+
+processResources {
+    filesMatching('fabric.mod.json') {
+        expand 'version': project.version
+    }
+}
+"#,
+    );
+    write(
+        &project.join("src/main/resources/fabric.mod.json"),
+        "{\n  \"schemaVersion\": 1,\n  \"id\": \"expand-demo\",\n  \"version\": \"${version}\"\n}\n",
+    );
+
+    let out = run(&project, &cache, &["processResources"]);
+    let out_text = text(&out);
+    assert!(out.status.success(), "{}", out_text);
+    let result = fs::read_to_string(project.join("build/resources/main/fabric.mod.json")).unwrap();
+    assert!(result.contains("\"version\": \"1.2.3\""), "{}", result);
+    assert!(!result.contains("${version}"), "{}", result);
 
     let _ = fs::remove_dir_all(&root);
 }
