@@ -197,15 +197,15 @@ fn split_property(raw: &str) -> (String, String) {
 }
 
 pub fn print_version() {
-    println!("glasew {}", env!("CARGO_PKG_VERSION"));
-    println!("A lightweight Gradle-compatible JVM build tool written in Rust.");
-    println!(
+    crate::outln!("glasew {}", env!("CARGO_PKG_VERSION"));
+    crate::outln!("A lightweight Gradle-compatible JVM build tool written in Rust.");
+    crate::outln!(
         "JDK support: automatically uses JAVA_HOME or javac on PATH; JDK 27 is fully supported."
     );
 }
 
 pub fn print_help() {
-    println!(
+    crate::outln!(
         r#"glasew {} - 轻量级、Rust 实现的 Gradle 兼容构建工具
 
 用法:

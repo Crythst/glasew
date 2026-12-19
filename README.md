@@ -530,6 +530,7 @@ glasew [选项] [任务...]
 
 终端彩色输出会区分任务状态（`UP-TO-DATE` 绿色、`SKIPPED` 黄色、`FAILED` 红色、`NO-SOURCE` 暗色）、
 `BUILD SUCCESSFUL` / `BUILD FAILED`、错误与警告；重定向到文件或管道时自动关闭，可用 `--color always` 强制启用。
+stdout/stderr 管道被下游提前关闭（EPIPE / Broken pipe）时，glasew 会静默忽略输出错误并正常退出，不会 panic 或产生 core dump。
 
 `-P`、`-D` 同时支持 `-P key=value`、`--args=...`、`--tests=...` 等等号形式。
 

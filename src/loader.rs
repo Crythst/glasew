@@ -3340,13 +3340,9 @@ fn apply_process_resources_block(
                 depends.extend(extract_task_dependency_names(project, env, args)?);
             }
             "from" => {
-                if let Some(spec) = parse_copy_source_spec(
-                    project,
-                    env,
-                    args,
-                    inner_block.as_ref(),
-                    &mut depends,
-                )? {
+                if let Some(spec) =
+                    parse_copy_source_spec(project, env, args, inner_block.as_ref(), &mut depends)?
+                {
                     sources.push(spec);
                 }
             }
@@ -3865,9 +3861,9 @@ fn parse_custom_task_block(
                                                     &mut renames,
                                                 )?,
                                                 "into" => {
-                                                    if let Some(v) = eval_first_value(
-                                                        project, env, args,
-                                                    )? {
+                                                    if let Some(v) =
+                                                        eval_first_value(project, env, args)?
+                                                    {
                                                         into = Some(eval_path_value(project, &v));
                                                     }
                                                 }
@@ -3878,12 +3874,7 @@ fn parse_custom_task_block(
                                 }
                             }
                             for path in paths {
-                                if !task
-                                    .gradle
-                                    .from_specs
-                                    .iter()
-                                    .any(|spec| spec.path == path)
-                                {
+                                if !task.gradle.from_specs.iter().any(|spec| spec.path == path) {
                                     task.gradle.from_specs.push(GradleFromSpec {
                                         path,
                                         into: into.clone(),
@@ -4522,7 +4513,10 @@ fn source_set_output_paths_in_dir(dir: &Path, name: &str) -> Vec<PathBuf> {
     let classes_set = if name == "main" { "main" } else { name };
     let resources_set = if name == "main" { "main" } else { name };
     vec![
-        dir.join("build").join("classes").join("java").join(classes_set),
+        dir.join("build")
+            .join("classes")
+            .join("java")
+            .join(classes_set),
         dir.join("build").join("resources").join(resources_set),
     ]
 }

@@ -981,24 +981,21 @@ fn process_resources_task(env: &TaskEnv, test: bool) -> Result<TaskExecution> {
             }
         }
         if properties.is_empty() {
-            fs::write(&dest, &*content.bytes()?).with_context(|| {
-                format!("failed to write resource {}", dest.display())
-            })?;
+            fs::write(&dest, &*content.bytes()?)
+                .with_context(|| format!("failed to write resource {}", dest.display()))?;
         } else {
             let bytes = content.bytes()?;
             match String::from_utf8(bytes.into_owned()) {
                 Ok(text) => {
                     let expanded = expand_placeholders(&text, &properties);
-                    fs::write(&dest, expanded).with_context(|| {
-                        format!("failed to write resource {}", dest.display())
-                    })?;
+                    fs::write(&dest, expanded)
+                        .with_context(|| format!("failed to write resource {}", dest.display()))?;
                 }
                 Err(err) => {
                     // Binary files are copied untouched even if a matching
                     // expand rule was configured.
-                    fs::write(&dest, err.into_bytes()).with_context(|| {
-                        format!("failed to write resource {}", dest.display())
-                    })?;
+                    fs::write(&dest, err.into_bytes())
+                        .with_context(|| format!("failed to write resource {}", dest.display()))?;
                 }
             }
         }

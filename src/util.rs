@@ -97,6 +97,47 @@ pub fn color_stderr(code: &str, text: impl AsRef<str>) -> String {
     }
 }
 
+pub fn write_stdout(args: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    let stdout = std::io::stdout();
+    let mut lock = stdout.lock();
+    let _ = lock.write_fmt(args);
+}
+
+pub fn write_stderr(args: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    let stderr = std::io::stderr();
+    let mut lock = stderr.lock();
+    let _ = lock.write_fmt(args);
+}
+
+#[macro_export]
+macro_rules! outln {
+    () => {
+        $crate::util::write_stdout(format_args!("\n"))
+    };
+    ($($arg:tt)*) => {
+        $crate::util::write_stdout(format_args!("{}\n", format_args!($($arg)*)))
+    };
+}
+
+#[macro_export]
+macro_rules! out {
+    ($($arg:tt)*) => {
+        $crate::util::write_stdout(format_args!($($arg)*))
+    };
+}
+
+#[macro_export]
+macro_rules! errln {
+    () => {
+        $crate::util::write_stderr(format_args!("\n"))
+    };
+    ($($arg:tt)*) => {
+        $crate::util::write_stderr(format_args!("{}\n", format_args!($($arg)*)))
+    };
+}
+
 pub fn set_log_level(quiet: bool, info: bool) {
     let level = if quiet {
         QUIET
@@ -116,20 +157,20 @@ pub fn info(msg: impl AsRef<str>) {
     if LOG_LEVEL.load(Ordering::Relaxed) >= INFO {
         let msg = msg.as_ref();
         if let Some(rest) = msg.strip_prefix("glasew:") {
-            println!(
+            crate::outln!(
                 "{} {}",
                 color_stdout("1;36", "glasew:"),
                 color_stdout("2", rest.trim_start())
             );
         } else {
-            println!("{}", color_stdout("2", msg));
+            crate::outln!("{}", color_stdout("2", msg));
         }
     }
 }
 
 pub fn warn(msg: impl AsRef<str>) {
     if LOG_LEVEL.load(Ordering::Relaxed) >= NORMAL {
-        eprintln!("{} {}", color_stderr("1;33", "warning:"), msg.as_ref());
+        crate::errln!("{} {}", color_stderr("1;33", "warning:"), msg.as_ref());
     }
 }
 

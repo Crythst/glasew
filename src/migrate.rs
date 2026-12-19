@@ -453,14 +453,14 @@ tasks = {custom_tasks}
 }
 
 fn print_report(report: &MigrationReport, project_name: &str) {
-    println!("glasew Gradle migration report");
-    println!("==============================");
-    println!("Project: {}", project_name);
-    println!("Root:    {}", report.root.display());
+    crate::outln!("glasew Gradle migration report");
+    crate::outln!("==============================");
+    crate::outln!("Project: {}", project_name);
+    crate::outln!("Root:    {}", report.root.display());
     if report.dry_run {
-        println!("Mode:    dry run (no files written)");
+        crate::outln!("Mode:    dry run (no files written)");
     }
-    println!(
+    crate::outln!(
         "Projects: {}",
         if report.projects.is_empty() {
             "<not loaded>".to_string()
@@ -469,25 +469,25 @@ fn print_report(report: &MigrationReport, project_name: &str) {
         }
     );
     if !report.plugins.is_empty() {
-        println!("Plugins:  {}", report.plugins.join(", "));
+        crate::outln!("Plugins:  {}", report.plugins.join(", "));
     }
     if !report.custom_tasks.is_empty() {
-        println!("Custom tasks:");
+        crate::outln!("Custom tasks:");
         for task in &report.custom_tasks {
-            println!("  - {}", task);
+            crate::outln!("  - {}", task);
         }
     }
     if !report.loom_runs.is_empty() {
-        println!("Loom runs: {}", report.loom_runs.join(", "));
+        crate::outln!("Loom runs: {}", report.loom_runs.join(", "));
     }
     if !report.notes.is_empty() {
-        println!("Detected:");
+        crate::outln!("Detected:");
         for note in &report.notes {
-            println!("  - {}", note);
+            crate::outln!("  - {}", note);
         }
     }
     if !report.generated.is_empty() {
-        println!(
+        crate::outln!(
             "{}:",
             if report.dry_run {
                 "Would generate"
@@ -496,29 +496,29 @@ fn print_report(report: &MigrationReport, project_name: &str) {
             }
         );
         for file in &report.generated {
-            println!("  + {}", file);
+            crate::outln!("  + {}", file);
         }
     }
     if !report.backups.is_empty() {
-        println!("Backups:");
+        crate::outln!("Backups:");
         for file in &report.backups {
-            println!("  * {}", file);
+            crate::outln!("  * {}", file);
         }
     }
     if !report.skipped.is_empty() {
-        println!("Skipped:");
+        crate::outln!("Skipped:");
         for file in &report.skipped {
-            println!("  - {}", file);
+            crate::outln!("  - {}", file);
         }
     }
     if !report.warnings.is_empty() {
-        println!("Warnings (features not supported by glasew):");
+        crate::outln!("Warnings (features not supported by glasew):");
         for warning in &report.warnings {
-            println!("  ! {}", warning);
+            crate::outln!("  ! {}", warning);
         }
     }
     if report.warmed {
-        println!("Cache warmed for project dependencies / Loom runtime.");
+        crate::outln!("Cache warmed for project dependencies / Loom runtime.");
     }
 }
 
@@ -638,15 +638,15 @@ pub fn run(opts: &Options) -> Result<()> {
 
     print_report(&report, &project_name);
     if opts.migrate_dry_run {
-        println!("\nDry run complete; no files were written.");
+        crate::outln!("\nDry run complete; no files were written.");
     } else {
-        println!("\nMigration complete. Next steps:");
-        println!("  ./glasew build");
+        crate::outln!("\nMigration complete. Next steps:");
+        crate::outln!("  ./glasew build");
         if !report.loom_runs.is_empty() {
-            println!("  ./glasew {}", report.loom_runs[0]);
+            crate::outln!("  ./glasew {}", report.loom_runs[0]);
         }
         if opts.migrate_replace_gradlew {
-            println!("  ./gradlew now also invokes glasew (original backed up as gradlew.gradle-backup).");
+            crate::outln!("  ./gradlew now also invokes glasew (original backed up as gradlew.gradle-backup).");
         }
     }
     Ok(())

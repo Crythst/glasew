@@ -499,7 +499,11 @@ pub fn run_plugin_task(env: &TaskEnv, name: &str, task: &CustomTask) -> Result<T
         for rename in &from.renames {
             match rename {
                 crate::model::RenameSpec::Constant(name) => {
-                    push_spec_line(&mut spec, "from_rename", &[&path_text, "constant", name, ""]);
+                    push_spec_line(
+                        &mut spec,
+                        "from_rename",
+                        &[&path_text, "constant", name, ""],
+                    );
                 }
                 crate::model::RenameSpec::ReplaceFirst {
                     pattern,

@@ -4,7 +4,7 @@
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn bin() -> &'static str {
@@ -766,6 +766,44 @@ processResources {
     assert_eq!(
         fs::read_to_string(project.join("build/resources/main/info.txt")).unwrap(),
         "v=1.0+local\n"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn closed_stdout_pipe_exits_cleanly() {
+    let root = temp_dir("broken-pipe");
+    let project = root.join("pipe-demo");
+    let cache = root.join("cache");
+    fs::create_dir_all(&project).unwrap();
+    write(
+        &project.join("settings.gradle"),
+        "rootProject.name = 'pipe-demo'\n",
+    );
+    let mut build = String::from("plugins { id 'java' }\n");
+    for i in 0..2500 {
+        build.push_str(&format!("tasks.register('t{i}', Copy) {{ into 'out' }}\n"));
+    }
+    write(&project.join("build.gradle"), &build);
+
+    let mut child = Command::new(bin())
+        .args(["tasks"])
+        .env("GLASEW_CACHE_DIR", &cache)
+        .env("GLASEW_NO_JAVAC_DAEMON", "1")
+        .current_dir(&project)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn glasew");
+    // Close the read end immediately so writing the task list hits EPIPE.
+    drop(child.stdout.take());
+    let out = child.wait_with_output().expect("failed to wait for glasew");
+    assert!(
+        out.status.success(),
+        "glasew exited abnormally after broken pipe: {:?}\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
     );
 
     let _ = fs::remove_dir_all(&root);

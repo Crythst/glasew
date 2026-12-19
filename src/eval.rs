@@ -279,9 +279,7 @@ impl<'a> EvalCtx<'a> {
                         ) {
                             match &base {
                                 Value::File(path) => {
-                                    return Ok(Value::Str(
-                                        path.to_string_lossy().to_string(),
-                                    ));
+                                    return Ok(Value::Str(path.to_string_lossy().to_string()));
                                 }
                                 Value::Str(raw) => return Ok(Value::Str(raw.clone())),
                                 _ => {}

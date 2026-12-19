@@ -24,7 +24,7 @@ fn main() {
     let outcome = match cli::parse_args(args) {
         Ok(outcome) => outcome,
         Err(err) => {
-            eprintln!("{} {:#}", util::color_stderr("1;31", "error:"), err);
+            crate::errln!("{} {:#}", util::color_stderr("1;31", "error:"), err);
             std::process::exit(2);
         }
     };
@@ -52,7 +52,7 @@ fn main() {
         .any(|task| task == "migrate" || task == "migrate-gradle");
     if wants_migrate {
         if let Err(err) = migrate::run(&opts) {
-            eprintln!("{} {:#}", util::color_stderr("1;31", "error:"), err);
+            crate::errln!("{} {:#}", util::color_stderr("1;31", "error:"), err);
             std::process::exit(1);
         }
         opts.tasks
@@ -73,8 +73,8 @@ fn main() {
     match engine::run(&build, &opts) {
         Ok(summary) => {
             if !opts.quiet {
-                println!();
-                println!(
+                crate::outln!();
+                crate::outln!(
                     "{}",
                     util::color_stdout(
                         "1;32",
@@ -95,7 +95,7 @@ fn main() {
                     if summary.skipped > 0 {
                         parts.push(format!("{} skipped", summary.skipped));
                     }
-                    println!(
+                    crate::outln!(
                         "{}",
                         util::color_stdout(
                             "2",
@@ -118,8 +118,8 @@ fn main() {
 
 fn print_build_failed(err: &anyhow::Error, opts: &cli::Options, started: Instant) {
     if !opts.quiet {
-        println!();
-        println!(
+        crate::outln!();
+        crate::outln!(
             "{}",
             util::color_stdout(
                 "1;31",
@@ -130,15 +130,15 @@ fn print_build_failed(err: &anyhow::Error, opts: &cli::Options, started: Instant
             )
         );
     }
-    eprintln!();
-    eprintln!("{}", util::color_stderr("1;31", "* What went wrong:"));
+    crate::errln!();
+    crate::errln!("{}", util::color_stderr("1;31", "* What went wrong:"));
     let details = if opts.stacktrace {
         format!("{:?}", err)
     } else {
         format!("{:#}", err)
     };
-    eprintln!("{}", util::color_stderr("31", details));
-    eprintln!();
+    crate::errln!("{}", util::color_stderr("31", details));
+    crate::errln!();
 }
 
 #[allow(dead_code)]

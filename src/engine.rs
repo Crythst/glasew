@@ -504,9 +504,9 @@ fn print_execution(id: &TaskId, outcome: &Result<TaskExecution>, streamed: bool)
         Ok(exec) => {
             if streamed {
                 if !exec.output.is_empty() {
-                    print!("{}", exec.output);
+                    crate::out!("{}", exec.output);
                     if !exec.output.ends_with('\n') {
-                        println!();
+                        crate::outln!();
                     }
                 }
                 return;
@@ -514,20 +514,22 @@ fn print_execution(id: &TaskId, outcome: &Result<TaskExecution>, streamed: bool)
             let path = util::color_stdout("1;36", id.full_path());
             let label = util::color_stdout("2", "Task");
             match exec.status {
-                TaskStatus::Executed | TaskStatus::Lifecycle => println!("> {} {}", label, path),
-                TaskStatus::UpToDate => println!(
+                TaskStatus::Executed | TaskStatus::Lifecycle => {
+                    crate::outln!("> {} {}", label, path)
+                }
+                TaskStatus::UpToDate => crate::outln!(
                     "> {} {} {}",
                     label,
                     path,
                     util::color_stdout("32", "UP-TO-DATE")
                 ),
-                TaskStatus::NoSource => println!(
+                TaskStatus::NoSource => crate::outln!(
                     "> {} {} {}",
                     label,
                     path,
                     util::color_stdout("2", "NO-SOURCE")
                 ),
-                TaskStatus::Skipped => println!(
+                TaskStatus::Skipped => crate::outln!(
                     "> {} {} {}",
                     label,
                     path,
@@ -535,14 +537,14 @@ fn print_execution(id: &TaskId, outcome: &Result<TaskExecution>, streamed: bool)
                 ),
             }
             if !exec.output.is_empty() {
-                print!("{}", exec.output);
+                crate::out!("{}", exec.output);
                 if !exec.output.ends_with('\n') {
-                    println!();
+                    crate::outln!();
                 }
             }
         }
         Err(_) => {
-            println!(
+            crate::outln!(
                 "> {} {} {}",
                 util::color_stdout("2", "Task"),
                 util::color_stdout("1;36", id.full_path()),
@@ -608,7 +610,7 @@ fn execute_graph(
         };
 
         if streamed {
-            println!(
+            crate::outln!(
                 "> {} {}",
                 util::color_stdout("2", "Task"),
                 util::color_stdout("1;36", batch[0].full_path())
@@ -723,10 +725,10 @@ fn handle_special(
                 }
                 printed_any = true;
                 if project_opt.is_none() && build.project_order.len() > 1 {
-                    println!();
-                    println!("------------------------------------------------------------");
-                    println!("Project '{}'", project.path);
-                    println!("------------------------------------------------------------");
+                    crate::outln!();
+                    crate::outln!("------------------------------------------------------------");
+                    crate::outln!("Project '{}'", project.path);
+                    crate::outln!("------------------------------------------------------------");
                 }
                 let configs: Vec<&str> = match &opts.configuration {
                     Some(c) => vec![c.as_str()],
@@ -734,12 +736,12 @@ fn handle_special(
                 };
                 for config in configs {
                     let tree = cp.dependency_tree(build, &project.path, config)?;
-                    println!("{}", tree.trim_end());
-                    println!();
+                    crate::outln!("{}", tree.trim_end());
+                    crate::outln!();
                 }
             }
             if !printed_any && opts.configuration.is_none() {
-                println!("No Java projects with dependency configurations were found.");
+                crate::outln!("No Java projects with dependency configurations were found.");
             }
         }
         other => bail!("unknown special task '{}'", other),
@@ -802,14 +804,14 @@ fn task_rows(project: &Project) -> Vec<(String, u32, String)> {
 fn print_task_rows(project: &Project) {
     for (name, _, description) in task_rows(project) {
         let padded = format!("{:<20}", name);
-        println!("{} {}", util::color_stdout("1;36", padded), description);
+        crate::outln!("{} {}", util::color_stdout("1;36", padded), description);
     }
 }
 
 fn print_tasks_for_project(build: &Build, project: &Project) {
-    println!();
+    crate::outln!();
     if project.is_root() {
-        println!(
+        crate::outln!(
             "{}",
             util::color_stdout(
                 "1",
@@ -817,7 +819,7 @@ fn print_tasks_for_project(build: &Build, project: &Project) {
             )
         );
     } else {
-        println!(
+        crate::outln!(
             "{}",
             util::color_stdout(
                 "1",
@@ -825,20 +827,20 @@ fn print_tasks_for_project(build: &Build, project: &Project) {
             )
         );
     }
-    println!();
+    crate::outln!();
     print_task_rows(project);
 }
 
 fn print_subproject_tasks(project: &Project) {
-    println!();
-    println!("Tasks runnable from project '{}':", project.path);
-    println!();
+    crate::outln!();
+    crate::outln!("Tasks runnable from project '{}':", project.path);
+    crate::outln!();
     print_task_rows(project);
 }
 
 fn print_projects(build: &Build) {
     let root = build.root();
-    println!(
+    crate::outln!(
         "Root project '{}'{}",
         root.name,
         root.description
@@ -848,13 +850,13 @@ fn print_projects(build: &Build) {
     );
     let subs: Vec<&Project> = build.ordered_projects().filter(|p| !p.is_root()).collect();
     if subs.is_empty() {
-        println!("No sub-projects.");
+        crate::outln!("No sub-projects.");
         return;
     }
     for (idx, project) in subs.iter().enumerate() {
         let last = idx + 1 == subs.len();
         let connector = if last { "\\--- " } else { "+--- " };
-        println!(
+        crate::outln!(
             "{}Project '{}'{}",
             connector,
             project.path,
