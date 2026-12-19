@@ -251,6 +251,7 @@ tasks.named('processResources').configure {
 ```
 
 - `filesMatching(patterns) { expand properties }` 只对匹配的文件生效；`expand properties` 作用于全部资源；
+- 支持 `inputs.property "version", project.version` 后在 `expand` 中通过 `inputs.properties.version` 引用；
 - 支持 `${key}` 形式占位符，未知占位符保持原样；二进制文件自动跳过；
 - 资源指纹包含展开属性，修改 `gradle.properties` 或版本号会触发资源更新。
 
@@ -371,7 +372,8 @@ Generated:
 使用方式：
 
 - **新环境 / 干净缓存**：直接运行 glasew（需联网首次下载），会自动完成 Loom 自举；之后可 `--offline`；
-- **已有 Gradle/Loom 缓存**：自动检测并复用，不重复下载；
+- **已有 Gradle/Loom 缓存**：自动检测并复用，不重复下载；Minecraft 缓存同时支持工程本地 `build/.gradle/loom-cache` 与全局 `~/.gradle/caches/fabric-loom/minecraftMaven`（包括 Yarn 映射后的 `minecraft-merged` jar）；
+- **Loom Mixin 注解处理**：自动补入 `fabric-mixin-compile-extensions` / `mapping-io` 到 processor path，并为 `fabric-loom` 工程注入 `inMapFileNamedIntermediary`、`outRefMapFile`、`defaultObfuscationEnv=named:intermediary` 等编译参数；
 - 缓存目录：`$GLASEW_CACHE_DIR/loom/<mc版本>/`（元数据、合并 jar、libraries、fabric 配套库、natives、assets）。
 
 已用真实 Fabric 工程 [Crythst](../Crythst)（Minecraft 26.4.1、Fabric Loom 1.20.2）验证：

@@ -3338,6 +3338,27 @@ fn apply_process_resources_block(
             "dependsOn" => {
                 depends.extend(extract_task_dependency_names(project, env, args)?);
             }
+            "inputs.property" | "inputs.properties" => {
+                if path.last().map(|s| s == "property").unwrap_or(false) {
+                    let mut values = Vec::new();
+                    for arg in args {
+                        values.push(eval_in(project, env, arg)?);
+                    }
+                    if values.len() >= 2 {
+                        let key = values[0].stringify();
+                        project
+                            .extra
+                            .insert(format!("inputs.properties.{}", key), values[1].clone());
+                    }
+                } else if let Some(first) = args.first() {
+                    let value = eval_in(project, env, first)?;
+                    if let Value::Map(items) = value {
+                        for (k, v) in items {
+                            project.extra.insert(format!("inputs.properties.{}", k), v);
+                        }
+                    }
+                }
+            }
             "filesMatching" => {
                 let mut patterns = Vec::new();
                 for arg in args {

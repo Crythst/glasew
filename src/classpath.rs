@@ -195,6 +195,19 @@ impl ClasspathManager {
                 entries.push(file);
             }
         }
+        // Different local caches may hold the same jar file (for example an
+        // ASM jar reused by both dependency resolution and Loom's classpath).
+        // Fabric Loader rejects duplicate classes with the same file name, so
+        // keep only the first entry for each jar name.
+        let mut seen_names = HashSet::new();
+        entries.retain(|path| {
+            if path.is_dir() || path.extension().and_then(|e| e.to_str()) != Some("jar") {
+                return true;
+            }
+            path.file_name()
+                .map(|name| seen_names.insert(name.to_os_string()))
+                .unwrap_or(true)
+        });
 
         let ap_path = if kind.is_ap() {
             entries.clone()
@@ -492,13 +505,26 @@ fn add_loom_classpath(
     refresh: bool,
     workers: usize,
 ) -> Result<()> {
+    let existing_names: HashSet<String> = state
+        .files
+        .iter()
+        .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_string))
+        .collect();
+    let mut add_unique = |state: &mut BuilderState, jar: PathBuf| {
+        if let Some(name) = jar.file_name().and_then(|n| n.to_str()) {
+            if existing_names.contains(name) {
+                return;
+            }
+        }
+        state.add_output(jar);
+    };
     if let Some((minecraft_jar, library_jars, fabric_jars)) = try_gradle_loom_cache(project) {
-        state.add_output(minecraft_jar);
+        add_unique(state, minecraft_jar);
         for jar in library_jars {
-            state.add_output(jar);
+            add_unique(state, jar);
         }
         for jar in fabric_jars {
-            state.add_output(jar);
+            add_unique(state, jar);
         }
         return Ok(());
     }
@@ -531,12 +557,16 @@ fn try_gradle_loom_cache(project: &Project) -> Option<(PathBuf, Vec<PathBuf>, Ve
             }
         }
         None
-    })?;
+    });
 
-    let maven_root = project
+    let local_maven_root = project
         .dir
         .join(".gradle/loom-cache/minecraftMaven/net/minecraft");
-    let minecraft_jar = find_loom_minecraft_jar(&maven_root, &mc_version)?;
+    let minecraft_jar = find_loom_minecraft_jar(&local_maven_root, &mc_version).or_else(|| {
+        let global_root =
+            util::gradle_user_home().join("caches/fabric-loom/minecraftMaven/net/minecraft");
+        find_global_loom_minecraft_jar(&global_root, &mc_version)
+    })?;
 
     let metadata_candidates = [
         util::gradle_user_home()
@@ -583,13 +613,17 @@ fn try_gradle_loom_cache(project: &Project) -> Option<(PathBuf, Vec<PathBuf>, Ve
     }
 
     let mut fabric_jars = Vec::new();
-    let loader_filename = format!("fabric-loader-{}.jar", loader_version);
-    fabric_jars.push(find_cached_jar(
-        "net.fabricmc",
-        "fabric-loader",
-        &loader_version,
-        &loader_filename,
-    )?);
+    if let Some(loader_version) = loader_version {
+        let loader_filename = format!("fabric-loader-{}.jar", loader_version);
+        if let Some(jar) = find_cached_jar(
+            "net.fabricmc",
+            "fabric-loader",
+            &loader_version,
+            &loader_filename,
+        ) {
+            fabric_jars.push(jar);
+        }
+    }
     for (group, artifact) in [
         ("net.fabricmc", "sponge-mixin"),
         ("io.github.llamalad7", "mixinextras-fabric"),
@@ -615,6 +649,40 @@ fn find_loom_minecraft_jar(maven_root: &Path, mc_version: &str) -> Option<PathBu
             continue;
         }
         let version_dir = artifact_dir.join(mc_version);
+        let Ok(files) = fs::read_dir(&version_dir) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let path = file.path();
+            let name = file.file_name().to_string_lossy().to_string();
+            if path.extension().and_then(|e| e.to_str()) != Some("jar")
+                || name.contains("sources")
+                || name.contains("backup")
+            {
+                continue;
+            }
+            let modified = file
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            if best.as_ref().map(|(t, _)| modified > *t).unwrap_or(true) {
+                best = Some((modified, path));
+            }
+        }
+    }
+    best.map(|(_, path)| path)
+}
+
+fn find_global_loom_minecraft_jar(maven_root: &Path, mc_version: &str) -> Option<PathBuf> {
+    let artifact_root = maven_root.join("minecraft-merged");
+    let entries = fs::read_dir(&artifact_root).ok()?;
+    let mut best: Option<(SystemTime, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let version_dir = entry.path();
+        let version_name = entry.file_name().to_string_lossy().to_string();
+        if !version_name.starts_with(&format!("{}-", mc_version)) {
+            continue;
+        }
         let Ok(files) = fs::read_dir(&version_dir) else {
             continue;
         };

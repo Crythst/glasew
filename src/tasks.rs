@@ -353,6 +353,83 @@ pub fn collect_java_sources(dirs: &[PathBuf]) -> Vec<PathBuf> {
     sources
 }
 
+fn find_highest_cached_module(group: &str, artifact: &str) -> Option<PathBuf> {
+    let root = util::gradle_user_home()
+        .join("caches/modules-2/files-2.1")
+        .join(group)
+        .join(artifact);
+    let entries = fs::read_dir(&root).ok()?;
+    let mut versions: Vec<String> = entries
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    versions.sort_by(|a, b| crate::maven::version::compare_versions(a, b));
+    for version in versions.iter().rev() {
+        let filename = format!("{}-{}.jar", artifact, version);
+        let version_dir = root.join(version);
+        let mut stack = vec![version_dir];
+        while let Some(dir) = stack.pop() {
+            let Ok(files) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in files.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.file_name().and_then(|n| n.to_str()) == Some(filename.as_str()) {
+                    return Some(path);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_loom_mappings_tiny(project: &Project) -> Option<PathBuf> {
+    let mc_version = project.dependencies.iter().find_map(|entry| {
+        if entry.config == "minecraft" {
+            if let crate::model::DepKind::Module(coord) = &entry.kind {
+                if coord.module.group == "com.mojang" && coord.module.name == "minecraft" {
+                    return coord.version.clone();
+                }
+            }
+        }
+        None
+    })?;
+    let root = util::gradle_user_home()
+        .join("caches/fabric-loom")
+        .join(&mc_version);
+    let mut candidates = Vec::new();
+    let mut push_dir = |dir: &Path| {
+        let tiny = dir.join("mappings.tiny");
+        if tiny.is_file() {
+            candidates.push(tiny);
+        }
+    };
+    if let Ok(entries) = fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            if entry.path().is_dir() {
+                push_dir(&entry.path());
+            }
+        }
+    }
+    let local = project.dir.join(".gradle/loom-cache");
+    if let Ok(entries) = fs::read_dir(&local) {
+        for entry in entries.flatten() {
+            if entry.path().is_dir() {
+                push_dir(&entry.path());
+            }
+        }
+    }
+    candidates.sort_by_key(|p| {
+        fs::metadata(p)
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
+    });
+    candidates.pop()
+}
+
 fn compile_task(env: &TaskEnv, test: bool) -> Result<TaskExecution> {
     let project = env.project;
     let task_name = if test {
@@ -435,9 +512,19 @@ fn compile_task(env: &TaskEnv, test: bool) -> Result<TaskExecution> {
         args.push("-cp".into());
         args.push(join_paths(&cp.entries));
     }
-    if !cp.ap_path.is_empty() {
+    let mut ap_path = cp.ap_path.clone();
+    if !ap_path.is_empty() && project.plugins.contains("fabric-loom") {
+        for artifact in ["fabric-mixin-compile-extensions", "mapping-io"] {
+            if let Some(jar) = find_highest_cached_module("net.fabricmc", artifact) {
+                if !ap_path.contains(&jar) {
+                    ap_path.push(jar);
+                }
+            }
+        }
+    }
+    if !ap_path.is_empty() {
         args.push("-processorpath".into());
-        args.push(join_paths(&cp.ap_path));
+        args.push(join_paths(&ap_path));
     } else {
         // JDK 23+ (including JDK 27) disabled implicit annotation processing;
         // make that explicit so javac never scans the classpath for processors.
@@ -445,6 +532,32 @@ fn compile_task(env: &TaskEnv, test: bool) -> Result<TaskExecution> {
     }
     for extra in &compile_opts.extra_args {
         args.push(extra.clone());
+    }
+    // Fabric Loom configures the Mixin annotation processor with named ->
+    // intermediary mappings. Replicate the essential compiler arguments using
+    // the cached mappings file.
+    if project.plugins.contains("fabric-loom") {
+        if let Some(mappings) = find_loom_mappings_tiny(project) {
+            let mixin_cache = project.build_dir().join("loom-cache").join("mixin");
+            let _ = fs::create_dir_all(&mixin_cache);
+            let out_map = mixin_cache.join(format!(
+                "{}-{}.tiny",
+                if test { "test" } else { "main" },
+                project.name
+            ));
+            let refmap = classes_dir.join(format!("{}.refmap.json", project.name));
+            args.push(format!(
+                "-AinMapFileNamedIntermediary={}",
+                mappings.to_string_lossy()
+            ));
+            args.push(format!(
+                "-AoutMapFileNamedIntermediary={}",
+                out_map.to_string_lossy()
+            ));
+            args.push(format!("-AoutRefMapFile={}", refmap.to_string_lossy()));
+            args.push("-AdefaultObfuscationEnv=named:intermediary".to_string());
+            args.push("-Aquiet=true".to_string());
+        }
     }
 
     let extra_sources: Vec<(String, Vec<PathBuf>, PathBuf)> = if test {

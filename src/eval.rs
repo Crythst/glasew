@@ -570,6 +570,10 @@ impl<'a> EvalCtx<'a> {
             }
             return self.resolve_project_member(&path[1..]);
         }
+        if path[0] == "inputs" && path.len() >= 3 && path[1] == "properties" {
+            let key = format!("inputs.properties.{}", path[2..].join("."));
+            return Ok(self.project.extra.get(&key).cloned());
+        }
         if path[0] == "ext" && path.len() == 2 {
             return Ok(Some(
                 self.project
